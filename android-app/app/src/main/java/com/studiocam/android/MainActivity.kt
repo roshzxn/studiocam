@@ -26,7 +26,9 @@ import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.studiocam.android.camera.Camera2Engine
 import com.studiocam.android.intercom.IntercomManager
 import com.studiocam.android.network.StudioCamTransport
@@ -90,6 +92,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private var isDimmed = false
     private var isCleanMode = false
     private var showSceneBar = true
+    private var fillViewfinder = true
+    private lateinit var rootFrame: FrameLayout
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun dpf(v: Float): Float = v * resources.displayMetrics.density
@@ -125,8 +129,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     @SuppressLint("ClickableViewAccessibility")
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        window.statusBarColor = Color.TRANSPARENT
+        window.navigationBarColor = Color.TRANSPARENT
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
             window.attributes = window.attributes.apply {
                 layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
             }
@@ -135,6 +146,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         val prefs = getSharedPreferences("studiocam", Context.MODE_PRIVATE)
         currentHubHost = prefs.getString("hub_host", "192.168.1.98") ?: "192.168.1.98"
+        fillViewfinder = prefs.getBoolean("fill_viewfinder", true)
 
         val devId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "android-cam"
         transport = StudioCamTransport(devId)
@@ -143,13 +155,22 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
         accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
-        val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        val root = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+            clipToPadding = true
+        }
+        rootFrame = root
 
-        // 16:9 Viewfinder Surface + Guides + Focus Reticle
-        vfWrap = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
+        // True Full-Screen Viewfinder Surface (Aspect-Fill edge-to-edge or 16:9 Fit; OBS always gets clean 16:9)
+        vfWrap = FrameLayout(this).apply {
+            setBackgroundColor(Color.BLACK)
+            clipChildren = true
+            clipToPadding = true
+        }
         surfaceView = SurfaceView(this)
         surfaceView.holder.setFixedSize(1920, 1080)
-        vfWrap.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
+        vfWrap.addView(surfaceView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
 
         gridView = ViewfinderGridView(this).apply {
             guideMode = ViewfinderGridView.GuideMode.THIRDS
@@ -160,17 +181,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         focusReticle = FocusReticleView(this)
         vfWrap.addView(focusReticle, FrameLayout.LayoutParams(-1, -1))
-        root.addView(vfWrap, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
+        root.addView(vfWrap, FrameLayout.LayoutParams(-1, -1))
 
-        vfWrap.post {
-            val w = root.width
-            val h = root.height
-            if (w > 0 && h > 0) {
-                val targetW = minOf(w, (h * 16f / 9f).toInt())
-                val targetH = (targetW * 9f / 16f).toInt()
-                vfWrap.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
-            }
+        root.addOnLayoutChangeListener { _, left, top, right, bottom, _, _, _, _ ->
+            applyViewfinderLayout(right - left, bottom - top)
         }
+        vfWrap.post { applyViewfinderLayout(root.width, root.height) }
         setupViewfinderGestures()
 
         // Always-visible Broadcast Tally Border Frame
@@ -551,10 +567,12 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
                     proPanel.visibility = View.GONE
                     return true
                 }
-                val w = vfWrap.width.toFloat().coerceAtLeast(1f)
-                val h = vfWrap.height.toFloat().coerceAtLeast(1f)
+                val sw = surfaceView.width.toFloat().coerceAtLeast(1f)
+                val sh = surfaceView.height.toFloat().coerceAtLeast(1f)
+                val normX = ((e.x - surfaceView.left) / sw).coerceIn(0.02f, 0.98f)
+                val normY = ((e.y - surfaceView.top) / sh).coerceIn(0.02f, 0.98f)
                 focusReticle.showTap(e.x, e.y, cameraEngine.getExposureLabel())
-                cameraEngine.triggerTapToFocus(e.x / w, e.y / h)
+                cameraEngine.triggerTapToFocus(normX, normY)
                 return true
             }
 
@@ -666,6 +684,25 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         codecBrRow.addView(btn12M); codecBrRow.addView(Space(this), LinearLayout.LayoutParams(dp(4), 1))
         codecBrRow.addView(btn18M)
         box.addView(codecBrRow)
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(7)))
+
+        val aspectRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnFill = makePillButton("FULL FILL", if (fillViewfinder) "#FACC15" else "#161E2E", if (fillViewfinder) Color.BLACK else Color.WHITE, if (fillViewfinder) "#FDE047" else "#334155")
+        val btnFit = makePillButton("16:9 FIT", if (!fillViewfinder) "#FACC15" else "#161E2E", if (!fillViewfinder) Color.BLACK else Color.WHITE, if (!fillViewfinder) "#FDE047" else "#334155")
+        btnFill.setOnClickListener {
+            fillViewfinder = true
+            getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putBoolean("fill_viewfinder", true).apply()
+            styleChoice(btnFill, btnFit)
+            applyViewfinderLayout(rootFrame.width, rootFrame.height)
+        }
+        btnFit.setOnClickListener {
+            fillViewfinder = false
+            getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putBoolean("fill_viewfinder", false).apply()
+            styleChoice(btnFit, btnFill)
+            applyViewfinderLayout(rootFrame.width, rootFrame.height)
+        }
+        aspectRow.addView(btnFill); aspectRow.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1)); aspectRow.addView(btnFit)
+        box.addView(aspectRow)
         box.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
 
         box.addView(makeSectionTitle("EXPOSURE & OPTICS"))
@@ -1093,12 +1130,34 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
+    private fun applyViewfinderLayout(containerW: Int, containerH: Int) {
+        if (containerW <= 0 || containerH <= 0) return
+        val scale = if (fillViewfinder) {
+            maxOf(containerW / 16f, containerH / 9f)
+        } else {
+            minOf(containerW / 16f, containerH / 9f)
+        }
+        val targetW = (16f * scale).toInt()
+        val targetH = (9f * scale).toInt()
+        val cur = surfaceView.layoutParams
+        if (cur == null || cur.width != targetW || cur.height != targetH) {
+            surfaceView.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
+        }
+    }
+
     private fun hideSystemBars() {
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        val ctrl = WindowInsetsControllerCompat(window, window.decorView)
+        ctrl.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        ctrl.hide(WindowInsetsCompat.Type.systemBars())
         @Suppress("DEPRECATION")
         window.decorView.systemUiVisibility = (
             View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY or
                 View.SYSTEM_UI_FLAG_FULLSCREEN or
-                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                View.SYSTEM_UI_FLAG_HIDE_NAVIGATION or
+                View.SYSTEM_UI_FLAG_LAYOUT_STABLE or
+                View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN or
+                View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
             )
     }
 
