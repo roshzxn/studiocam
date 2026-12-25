@@ -138,6 +138,10 @@ void CameraHub::load_config() {
     allow_mobile_scene_switch_ = root.value("allowMobileSceneSwitch").toBool(true);
     pause_action_ = root.value("pauseAction").toString("deactivate_hide").toStdString();
     pause_fallback_scene_ = root.value("pauseFallbackScene").toString().toStdString();
+    pref_mic_desc_ = root.value("prefMicDesc").toString().toStdString();
+    pref_ear_desc_ = root.value("prefEarDesc").toString().toStdString();
+    pref_gain_x10_ = root.value("prefGainX10").toInt(12);
+    pref_gate_x1000_ = root.value("prefGateX1000").toInt(8);
     custom_scenes_.clear();
     for (const QJsonValue& v : root.value("customScenes").toArray()) {
         QJsonObject o = v.toObject();
@@ -167,6 +171,10 @@ void CameraHub::save_config() {
         root["allowMobileSceneSwitch"] = allow_mobile_scene_switch_;
         root["pauseAction"] = QString::fromStdString(pause_action_);
         root["pauseFallbackScene"] = QString::fromStdString(pause_fallback_scene_);
+        root["prefMicDesc"] = QString::fromStdString(pref_mic_desc_);
+        root["prefEarDesc"] = QString::fromStdString(pref_ear_desc_);
+        root["prefGainX10"] = pref_gain_x10_;
+        root["prefGateX1000"] = pref_gate_x1000_;
         QJsonArray arr;
         for (const auto& s : custom_scenes_) {
             QJsonObject o;
@@ -230,6 +238,37 @@ std::string CameraHub::pause_action() const {
 std::string CameraHub::pause_fallback_scene() const {
     std::lock_guard<std::mutex> lk(mu_);
     return pause_fallback_scene_;
+}
+
+void CameraHub::set_audio_prefs(const std::string& mic_desc, const std::string& ear_desc, int gain_x10, int gate_x1000) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        pref_mic_desc_ = mic_desc;
+        pref_ear_desc_ = ear_desc;
+        pref_gain_x10_ = gain_x10;
+        pref_gate_x1000_ = gate_x1000;
+    }
+    save_config();
+}
+
+std::string CameraHub::pref_mic_desc() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return pref_mic_desc_;
+}
+
+std::string CameraHub::pref_ear_desc() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return pref_ear_desc_;
+}
+
+int CameraHub::pref_gain_x10() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return pref_gain_x10_;
+}
+
+int CameraHub::pref_gate_x1000() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return pref_gate_x1000_;
 }
 
 void CameraHub::set_director_pin(const std::string& pin) {
@@ -579,11 +618,19 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj) {
         const std::string pin = obj.value("pin").toString().toStdString();
 
         bool allowed_custom = false;
-        if (action == "switch_custom_scene" && allow_mobile_scene_switch_) {
-            for (const auto& s : custom_scenes_) {
-                if (s.scene == scene_str) {
-                    allowed_custom = true;
-                    break;
+        const bool is_scene_op = (action == "switch_custom_scene" ||
+                                  action == "set_preview_scene" ||
+                                  action == "set_program_scene" ||
+                                  action == "transition");
+        if (is_scene_op && allow_mobile_scene_switch_) {
+            if (action == "transition" || custom_scenes_.empty()) {
+                allowed_custom = true;
+            } else {
+                for (const auto& s : custom_scenes_) {
+                    if (s.scene == scene_str) {
+                        allowed_custom = true;
+                        break;
+                    }
                 }
             }
         }
@@ -622,22 +669,10 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
     };
 
     if (action == "switch_custom_scene" && !scene_name.isEmpty()) {
-        std::string mode = "program_or_cut";
-        {
-            std::lock_guard<std::mutex> lk(mu_);
-            for (const auto& s : custom_scenes_) {
-                if (s.scene == scene_name.toStdString()) {
-                    mode = s.mode;
-                    break;
-                }
-            }
-        }
         if (obs_source_t* s = find_scene(scene_name)) {
             if (obs_frontend_preview_program_mode_active()) {
                 obs_frontend_set_current_preview_scene(s);
-                if (mode != "preview_only") {
-                    obs_frontend_preview_program_trigger_transition();
-                }
+                obs_frontend_preview_program_trigger_transition();
             } else {
                 obs_frontend_set_current_scene(s);
             }
@@ -645,10 +680,18 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
         }
     } else if (action == "set_program_scene" && !scene_name.isEmpty()) {
         if (obs_source_t* s = find_scene(scene_name)) {
-            obs_frontend_set_current_scene(s);
+            if (obs_frontend_preview_program_mode_active()) {
+                obs_frontend_set_current_preview_scene(s);
+                obs_frontend_preview_program_trigger_transition();
+            } else {
+                obs_frontend_set_current_scene(s);
+            }
             obs_source_release(s);
         }
     } else if (action == "set_preview_scene" && !scene_name.isEmpty()) {
+        if (!obs_frontend_preview_program_mode_active()) {
+            obs_frontend_set_preview_program_mode(true);
+        }
         if (obs_source_t* s = find_scene(scene_name)) {
             obs_frontend_set_current_preview_scene(s);
             obs_source_release(s);

@@ -78,6 +78,13 @@ public:
     std::string pause_action() const;
     std::string pause_fallback_scene() const;
 
+    // Persistent OBS Dock intercom preferences
+    void set_audio_prefs(const std::string& mic_desc, const std::string& ear_desc, int gain_x10, int gate_x1000);
+    std::string pref_mic_desc() const;
+    std::string pref_ear_desc() const;
+    int pref_gain_x10() const;
+    int pref_gate_x1000() const;
+
     // Commands from OBS Dock or Director
     void send_cam_settings(const std::string& device_id, const QJsonObject& params);
     void send_director_cue(const std::string& device_id, const std::string& from, const std::string& cue, bool ptt_active);
@@ -127,6 +134,10 @@ private:
     bool allow_mobile_scene_switch_ = true;
     std::string pause_action_ = "deactivate_hide"; // "deactivate_hide" | "switch_fallback_scene"
     std::string pause_fallback_scene_;
+    std::string pref_mic_desc_;
+    std::string pref_ear_desc_;
+    int pref_gain_x10_ = 12;
+    int pref_gate_x1000_ = 8;
 
     uint32_t next_cam_id_ = 1;
     std::string director_pin_ = "1234";

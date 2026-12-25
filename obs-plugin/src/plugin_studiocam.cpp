@@ -55,7 +55,7 @@ bool obs_module_load(void) {
     memset(&droidcam_obs_info, 0, sizeof(droidcam_obs_info));
     droidcam_obs_info.id           = "droidcam_obs";
     droidcam_obs_info.type         = OBS_SOURCE_TYPE_INPUT;
-    droidcam_obs_info.output_flags = OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_AUDIO | OBS_SOURCE_ASYNC_VIDEO;
+    droidcam_obs_info.output_flags = OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_ASYNC_VIDEO;
     droidcam_obs_info.get_name     = legacy_getname;
     droidcam_obs_info.create       = source_create;
     droidcam_obs_info.destroy      = source_destroy;

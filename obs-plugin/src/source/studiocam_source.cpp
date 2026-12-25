@@ -295,20 +295,8 @@ static void rx_loop(StudioCamSource* s) {
                     }
                 }
             } else if (ptype == PacketType::AudioCam && !payload.empty()) {
-                if (s->enable_audio && !s->video_paused.load()) {
-                    struct obs_source_audio audio_out = {};
-                    audio_out.data[0] = payload.data();
-                    audio_out.frames = static_cast<uint32_t>(payload.size() / sizeof(int16_t));
-                    audio_out.speakers = SPEAKERS_MONO;
-                    audio_out.format = AUDIO_FORMAT_16BIT;
-                    audio_out.samples_per_sec = 48000;
-                    audio_out.timestamp = os_gettime_ns();
-                    obs_source_output_audio(s->source, &audio_out);
-                    if (!logged_first_audio) {
-                        logged_first_audio = true;
-                        blog(LOG_INFO, "[StudioCam] Receiving camera audio (%u frames @ 48kHz)", audio_out.frames);
-                    }
-                }
+                // Intentionally ignored: phone audio is not routed into OBS Audio Mixer
+                continue;
             } else if (ptype == PacketType::KeepAlive) {
                 continue;
             } else if (ptype == PacketType::MetaFace && payload.size() >= sizeof(FaceMetaPayload)) {
@@ -448,7 +436,6 @@ static obs_properties_t* sc_properties(void* data) {
     obs_properties_add_text(p, "wifi_ip", "Wi-Fi IP Address", OBS_TEXT_DEFAULT);
     obs_properties_add_int(p, "media_port", "Media Port", 1024, 65535, 1);
     obs_properties_add_bool(p, "use_hw", "Hardware Video Decode (VAAPI/NVDEC)");
-    obs_properties_add_bool(p, "enable_audio", "Enable Camera Mic Audio");
     obs_properties_add_bool(p, "activated", "Stream Active");
     return p;
 }
@@ -458,7 +445,7 @@ static void sc_defaults(obs_data_t* s) {
     obs_data_set_default_string(s, "wifi_ip", "127.0.0.1");
     obs_data_set_default_int(s, "media_port", DEFAULT_MEDIA_PORT);
     obs_data_set_default_bool(s, "use_hw", true);
-    obs_data_set_default_bool(s, "enable_audio", true);
+    obs_data_set_default_bool(s, "enable_audio", false);
     obs_data_set_default_bool(s, "activated", true);
 }
 
@@ -466,7 +453,7 @@ void register_studiocam_source() {
     static struct obs_source_info info = {};
     info.id = "studiocam_obs";
     info.type = OBS_SOURCE_TYPE_INPUT;
-    info.output_flags = OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_AUDIO | OBS_SOURCE_ASYNC_VIDEO;
+    info.output_flags = OBS_SOURCE_DO_NOT_DUPLICATE | OBS_SOURCE_ASYNC_VIDEO;
     info.get_name = sc_get_name;
     info.create = sc_create;
     info.destroy = sc_destroy;

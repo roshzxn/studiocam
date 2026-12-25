@@ -42,7 +42,7 @@ class Camera2Engine(private val context: Context) {
     private var activeChars: CameraCharacteristics? = null
 
     @Volatile private var started = false
-    @Volatile var camAudioEnabled = true
+    @Volatile var camAudioEnabled = false
     @Volatile var videoPaused = false
         private set
     var currentWidth = 1920
@@ -52,6 +52,12 @@ class Camera2Engine(private val context: Context) {
     var currentFps = 30
         private set
     var useHevc = false
+        private set
+    var currentBitrateMbps = 12
+        private set
+    var aeAfLocked = false
+        private set
+    var exposureComp = 0
         private set
     var maxZoomRatio: Float = 6.0f
         private set
@@ -81,20 +87,20 @@ class Camera2Engine(private val context: Context) {
     private var hasFlashUnit: Boolean = false
     @Volatile private var cachedConfigNal: ByteArray? = null
 
-    fun start(previewSurface: Surface, width: Int = currentWidth, height: Int = currentHeight, fps: Int = currentFps, hevc: Boolean = useHevc) {
-        if (started && this.previewSurface === previewSurface && currentWidth == width && currentHeight == height && currentFps == fps && useHevc == hevc) return
+    fun start(previewSurface: Surface, width: Int = currentWidth, height: Int = currentHeight, fps: Int = currentFps, hevc: Boolean = useHevc, bitrateMbps: Int = currentBitrateMbps) {
+        if (started && this.previewSurface === previewSurface && currentWidth == width && currentHeight == height && currentFps == fps && useHevc == hevc && currentBitrateMbps == bitrateMbps) return
         stop()
         started = true
         currentWidth = width
         currentHeight = height
         currentFps = fps
         useHevc = hevc
+        currentBitrateMbps = bitrateMbps.coerceIn(4, 24)
         cachedConfigNal = null
         this.previewSurface = previewSurface
         bgThread = HandlerThread("StudioCamCamera2").also { it.start() }
         bgHandler = Handler(bgThread!!.looper)
-        val baseBitrate = if (width >= 1920) 12_000_000 else 6_000_000
-        val bitrate = if (fps >= 60) (baseBitrate * 3) / 2 else baseBitrate
+        val bitrate = currentBitrateMbps * 1_000_000
         setupMediaCodec(width, height, fps, bitrate = bitrate, hevc = hevc)
         openLens(currentLens)
         startCamMicLoop()
@@ -103,13 +109,40 @@ class Camera2Engine(private val context: Context) {
     fun setResolution(width: Int, height: Int) {
         val surf = previewSurface ?: return
         if (width == currentWidth && height == currentHeight) return
-        start(surf, width, height, currentFps, useHevc)
+        start(surf, width, height, currentFps, useHevc, currentBitrateMbps)
     }
 
     fun setCodecAndFps(hevc: Boolean, fps: Int) {
         val surf = previewSurface ?: return
         if (hevc == useHevc && fps == currentFps) return
-        start(surf, currentWidth, currentHeight, fps, hevc)
+        start(surf, currentWidth, currentHeight, fps, hevc, currentBitrateMbps)
+    }
+
+    fun setBitrateMbps(mbps: Int) {
+        val surf = previewSurface ?: return
+        val next = mbps.coerceIn(4, 24)
+        if (next == currentBitrateMbps) return
+        start(surf, currentWidth, currentHeight, currentFps, useHevc, next)
+    }
+
+    fun setAeAfLocked(locked: Boolean) {
+        aeAfLocked = locked
+        applyControlsAndRepeat()
+    }
+
+    fun adjustExposureSteps(delta: Int): String {
+        val range = activeChars?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_RANGE)
+        if (range != null) {
+            exposureComp = (exposureComp + delta).coerceIn(range.lower, range.upper)
+            applyControlsAndRepeat()
+        }
+        return getExposureLabel()
+    }
+
+    fun getExposureLabel(): String {
+        val step = activeChars?.get(CameraCharacteristics.CONTROL_AE_COMPENSATION_STEP)?.toFloat() ?: 0.333f
+        val ev = exposureComp * step
+        return String.format("EV %+.1f", ev)
     }
 
     @SuppressLint("MissingPermission")
@@ -415,13 +448,18 @@ class Camera2Engine(private val context: Context) {
         manualExposureNs = null
         manualFocusDist = null
         manualWbKelvin = null
+        aeAfLocked = false
+        exposureComp = 0
         zoomRatio = 1.0f
         torchEnabled = false
         requestBuilder?.apply {
             set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
             set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            set(CaptureRequest.CONTROL_AE_LOCK, false)
+            set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, 0)
             set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
             set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_AUTO)
+            set(CaptureRequest.CONTROL_AWB_LOCK, false)
             set(CaptureRequest.FLASH_MODE, CaptureRequest.FLASH_MODE_OFF)
         }
         applyControlsAndRepeat()
@@ -451,11 +489,16 @@ class Camera2Engine(private val context: Context) {
             b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_OFF)
             manualIso?.let { b.set(CaptureRequest.SENSOR_SENSITIVITY, it) }
             b.set(CaptureRequest.SENSOR_EXPOSURE_TIME, manualExposureNs ?: 16_666_667L)
+        } else {
+            b.set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
+            b.set(CaptureRequest.CONTROL_AE_LOCK, aeAfLocked)
+            b.set(CaptureRequest.CONTROL_AE_EXPOSURE_COMPENSATION, exposureComp)
         }
-        manualFocusDist?.let { dist ->
+        if (manualFocusDist != null) {
             b.set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_OFF)
-            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, max(0f, min(10f, dist * 10f)))
+            b.set(CaptureRequest.LENS_FOCUS_DISTANCE, max(0f, min(10f, manualFocusDist!! * 10f)))
         }
+        b.set(CaptureRequest.CONTROL_AWB_LOCK, aeAfLocked)
         manualWbKelvin?.let { k ->
             b.set(CaptureRequest.CONTROL_AWB_MODE, CaptureRequest.CONTROL_AWB_MODE_OFF)
             b.set(CaptureRequest.COLOR_CORRECTION_MODE, CaptureRequest.COLOR_CORRECTION_MODE_TRANSFORM_MATRIX)

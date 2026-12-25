@@ -95,25 +95,33 @@ struct CameraView: View {
                     if !customSlots.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 8) {
-                                Text("SCENE")
+                                Text("1x PVW • 2x LIVE")
                                     .font(.caption2.bold())
                                     .foregroundColor(.gray)
                                 ForEach(customSlots) { slot in
                                     let isLive = (slot.scene == roster.programScene)
                                     let isPvw = (roster.studioMode && slot.scene == roster.previewScene && !isLive)
-                                    Button(isLive ? "● \(slot.label)" : (isPvw ? "◐ \(slot.label)" : slot.label)) {
-                                        transport.sendControlJson([
-                                            "type": "obs_cmd",
-                                            "action": "switch_custom_scene",
-                                            "scene": slot.scene
-                                        ])
-                                    }
-                                    .font(.caption.bold())
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 7)
-                                    .background(isLive ? Color.red : (isPvw ? Color.green : Color.black.opacity(0.7)))
-                                    .foregroundColor(isPvw ? .black : .white)
-                                    .clipShape(Capsule())
+                                    Text(isLive ? "● \(slot.label)" : (isPvw ? "◐ \(slot.label)" : slot.label))
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 7)
+                                        .background(isLive ? Color.red : (isPvw ? Color.green : Color.black.opacity(0.7)))
+                                        .foregroundColor(isPvw ? .black : .white)
+                                        .clipShape(Capsule())
+                                        .onTapGesture(count: 2) {
+                                            transport.sendControlJson([
+                                                "type": "obs_cmd",
+                                                "action": "switch_custom_scene",
+                                                "scene": slot.scene
+                                            ])
+                                        }
+                                        .onTapGesture(count: 1) {
+                                            transport.sendControlJson([
+                                                "type": "obs_cmd",
+                                                "action": "set_preview_scene",
+                                                "scene": slot.scene
+                                            ])
+                                        }
                                 }
                             }
                             .padding(.horizontal, 14)

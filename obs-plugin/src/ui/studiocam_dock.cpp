@@ -13,6 +13,7 @@
 #include <QMediaDevices>
 #include <QNetworkInterface>
 #include <QScrollArea>
+#include <QTimer>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <algorithm>
@@ -184,6 +185,11 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     connect(mic_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx >= 0) {
             IntercomEngine::instance().set_input_device(mic_combo_->itemData(idx).value<QAudioDevice>());
+            CameraHub::instance().set_audio_prefs(
+                mic_combo_->currentText().toStdString(),
+                headset_combo_->currentText().toStdString(),
+                gain_slider_ ? gain_slider_->value() : 12,
+                gate_slider_ ? gate_slider_->value() : 8);
         }
     });
 
@@ -196,6 +202,11 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     connect(headset_combo_, &QComboBox::currentIndexChanged, this, [this](int idx) {
         if (idx >= 0) {
             IntercomEngine::instance().set_output_device(headset_combo_->itemData(idx).value<QAudioDevice>());
+            CameraHub::instance().set_audio_prefs(
+                mic_combo_->currentText().toStdString(),
+                headset_combo_->currentText().toStdString(),
+                gain_slider_ ? gain_slider_->value() : 12,
+                gate_slider_ ? gate_slider_->value() : 8);
         }
     });
 
@@ -214,27 +225,46 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     dev_grid->setColumnStretch(1, 1);
     icom_layout->addLayout(dev_grid);
 
-    // Gain + Noise Gate sliders
+    // Gain + Noise Gate sliders (persisted via CameraHub config)
+    const int init_gain = std::clamp(CameraHub::instance().pref_gain_x10(), 5, 30);
+    const int init_gate = std::clamp(CameraHub::instance().pref_gate_x1000(), 0, 60);
+    IntercomEngine::instance().set_input_gain(init_gain / 10.0f);
+    IntercomEngine::instance().set_noise_gate(init_gate / 1000.0f);
+
     auto* audio_tune = new QGridLayout();
     audio_tune->setSpacing(4);
     gain_slider_ = new QSlider(Qt::Horizontal, icom_card);
     gain_slider_->setRange(5, 30);
-    gain_slider_->setValue(12);
-    gain_val_lbl_ = new QLabel("1.2x", icom_card);
+    gain_slider_->setValue(init_gain);
+    gain_val_lbl_ = new QLabel(QString("%1x").arg(init_gain / 10.0, 0, 'f', 1), icom_card);
     connect(gain_slider_, &QSlider::valueChanged, this, [this](int v) {
         float g = v / 10.0f;
         gain_val_lbl_->setText(QString("%1x").arg(g, 0, 'f', 1));
         IntercomEngine::instance().set_input_gain(g);
     });
+    connect(gain_slider_, &QSlider::sliderReleased, this, [this]() {
+        CameraHub::instance().set_audio_prefs(
+            mic_combo_->currentText().toStdString(),
+            headset_combo_->currentText().toStdString(),
+            gain_slider_->value(),
+            gate_slider_->value());
+    });
 
     gate_slider_ = new QSlider(Qt::Horizontal, icom_card);
     gate_slider_->setRange(0, 60);
-    gate_slider_->setValue(8);
-    gate_val_lbl_ = new QLabel("0.8%", icom_card);
+    gate_slider_->setValue(init_gate);
+    gate_val_lbl_ = new QLabel(init_gate == 0 ? "Off" : QString("%1%").arg(init_gate / 10.0, 0, 'f', 1), icom_card);
     connect(gate_slider_, &QSlider::valueChanged, this, [this](int v) {
         float thr = v / 1000.0f;
         gate_val_lbl_->setText(v == 0 ? "Off" : QString("%1%").arg(v / 10.0, 0, 'f', 1));
         IntercomEngine::instance().set_noise_gate(thr);
+    });
+    connect(gate_slider_, &QSlider::sliderReleased, this, [this]() {
+        CameraHub::instance().set_audio_prefs(
+            mic_combo_->currentText().toStdString(),
+            headset_combo_->currentText().toStdString(),
+            gain_slider_->value(),
+            gate_slider_->value());
     });
 
     audio_tune->addWidget(new QLabel("Gain:"), 0, 0);
@@ -467,8 +497,10 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
 }
 
 void StudioCamDock::onRefreshAudioClicked() {
-    const QString prev_mic = mic_combo_->currentText();
-    const QString prev_ear = headset_combo_->currentText();
+    QString prev_mic = mic_combo_->currentText();
+    QString prev_ear = headset_combo_->currentText();
+    if (prev_mic.isEmpty()) prev_mic = QString::fromStdString(CameraHub::instance().pref_mic_desc());
+    if (prev_ear.isEmpty()) prev_ear = QString::fromStdString(CameraHub::instance().pref_ear_desc());
 
     mic_combo_->blockSignals(true);
     headset_combo_->blockSignals(true);
@@ -784,12 +816,17 @@ void StudioCamDock::rebuildCustomSceneChips() {
             if (cb->isChecked()) sync_selection();
         });
 
-        auto* go_btn = new QPushButton(is_live ? "LIVE" : (is_pvw ? "PVW" : "Go"), row);
-        go_btn->setFixedWidth(48);
-        go_btn->setStyleSheet(QString("background: %1; color: %2; border: none; border-radius: 4px; padding: 4px; font-weight: 800;")
+        auto* go_btn = new QPushButton(is_live ? "LIVE" : (is_pvw ? "PVW" : "1x PVW"), row);
+        go_btn->setFixedWidth(56);
+        go_btn->setToolTip("Single-click: OBS Preview (PVW) • Double-click: Go Live (PGM)");
+        go_btn->setStyleSheet(QString("background: %1; color: %2; border: none; border-radius: 4px; padding: 4px; font-weight: 800; font-size: 10px;")
             .arg(is_live ? "#DC2626" : (is_pvw ? "#10B981" : "#1D4ED8"),
                  is_pvw ? "#000000" : "#FFFFFF"));
-        connect(go_btn, &QPushButton::clicked, this, [this, sc]() {
+
+        auto* click_timer = new QTimer(go_btn);
+        click_timer->setSingleShot(true);
+        click_timer->setInterval(250);
+        auto switch_scene = [sc](bool go_live) {
             obs_source_t* found = nullptr;
             struct obs_frontend_source_list list = {};
             obs_frontend_get_scenes(&list);
@@ -803,15 +840,29 @@ void StudioCamDock::rebuildCustomSceneChips() {
             }
             obs_frontend_source_list_free(&list);
             if (found) {
-                if (obs_frontend_preview_program_mode_active()) {
-                    obs_frontend_set_current_preview_scene(found);
-                    if (custom_mode_combo_->currentData().toString() != "preview_only") {
+                if (go_live) {
+                    if (obs_frontend_preview_program_mode_active()) {
+                        obs_frontend_set_current_preview_scene(found);
                         obs_frontend_preview_program_trigger_transition();
+                    } else {
+                        obs_frontend_set_current_scene(found);
                     }
                 } else {
-                    obs_frontend_set_current_scene(found);
+                    if (!obs_frontend_preview_program_mode_active()) {
+                        obs_frontend_set_preview_program_mode(true);
+                    }
+                    obs_frontend_set_current_preview_scene(found);
                 }
                 obs_source_release(found);
+            }
+        };
+        connect(click_timer, &QTimer::timeout, go_btn, [switch_scene]() { switch_scene(false); });
+        connect(go_btn, &QPushButton::clicked, go_btn, [click_timer, switch_scene]() {
+            if (click_timer->isActive()) {
+                click_timer->stop();
+                switch_scene(true);
+            } else {
+                click_timer->start();
             }
         });
 
@@ -864,7 +915,7 @@ void StudioCamDock::onAddToSceneClicked() {
         obs_data_t* settings = obs_data_create();
         obs_data_set_string(settings, "device_id", rec.device_id.c_str());
         obs_data_set_string(settings, "wifi_ip", rec.peer_ip.c_str());
-        obs_data_set_bool(settings, "enable_audio", true);
+        obs_data_set_bool(settings, "enable_audio", false);
         obs_source_t* cam_src = obs_source_create("studiocam_obs", rec.name.c_str(), settings, nullptr);
         if (cam_src) {
             obs_scene_add(scene, cam_src);

@@ -379,7 +379,13 @@ bool AdbMgr::AddForward(Device *dev, int local_port, int remote_port) {
     const char *serial = dev->serial;
     const char *const cmd[] = {"forward", local, remote};
     process_t proc = adb_execute(serial, cmd, ARRAY_LEN(cmd), NULL, 0);
-    return process_check_success(proc, "adb fwd");
+    bool ok = process_check_success(proc, "adb fwd");
+    if (ok) {
+        // Also reverse control port 47471 so Tally, Scene Changer & Cues work purely over USB
+        const char *const rev[] = {"reverse", "tcp:47471", "tcp:47471"};
+        adb_execute(serial, rev, ARRAY_LEN(rev), NULL, 0);
+    }
+    return ok;
 }
 
 // the 'adb forward --remove' command is device agnostic

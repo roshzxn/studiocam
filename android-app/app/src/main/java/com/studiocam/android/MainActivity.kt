@@ -9,7 +9,12 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.hardware.Sensor
+import android.hardware.SensorEvent
+import android.hardware.SensorEventListener
+import android.hardware.SensorManager
 import android.os.BatteryManager
+import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
@@ -18,6 +23,8 @@ import android.widget.*
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowInsetsCompat
 import com.studiocam.android.camera.Camera2Engine
 import com.studiocam.android.intercom.IntercomManager
 import com.studiocam.android.network.StudioCamTransport
@@ -25,42 +32,47 @@ import com.studiocam.android.ui.FocusReticleView
 import com.studiocam.android.ui.TallyFrameView
 import com.studiocam.android.ui.ViewfinderGridView
 import org.json.JSONObject
+import kotlin.math.atan2
 
-class MainActivity : AppCompatActivity() {
+class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var transport: StudioCamTransport
     private lateinit var cameraEngine: Camera2Engine
     private lateinit var intercom: IntercomManager
+    private var sensorManager: SensorManager? = null
+    private var accelSensor: Sensor? = null
 
     private lateinit var vfWrap: FrameLayout
     private lateinit var surfaceView: SurfaceView
     private lateinit var gridView: ViewfinderGridView
     private lateinit var focusReticle: FocusReticleView
     private lateinit var tallyFrame: TallyFrameView
+    private lateinit var hudLayer: FrameLayout
 
     private lateinit var tallyPill: TextView
-    private lateinit var hubPill: TextView
-    private lateinit var statsPill: TextView
+    private lateinit var hubStatsPill: TextView
     private lateinit var micVuBar: ProgressBar
     private lateinit var zoomBadge: TextView
     private lateinit var headsetPill: TextView
-    private lateinit var pauseBtn: TextView
-    private lateinit var pausedBanner: TextView
-    private lateinit var sceneScroll: HorizontalScrollView
-    private lateinit var customSceneRow: LinearLayout
     private lateinit var scenesBtn: TextView
-    private lateinit var torchBtn: TextView
+    private lateinit var cleanBtn: TextView
     private lateinit var dimBtn: TextView
     private lateinit var proBtn: TextView
-    private lateinit var dirBtn: TextView
-    private lateinit var dimOverlay: FrameLayout
 
+    private lateinit var torchBtn: TextView
+    private lateinit var gridCycleBtn: TextView
+    private lateinit var pauseBtn: TextView
+    private lateinit var lockBtn: TextView
+    private lateinit var pausedBanner: TextView
+
+    private lateinit var sceneDock: LinearLayout
+    private lateinit var customSceneRow: LinearLayout
+    private lateinit var dimOverlay: FrameLayout
     private lateinit var cueBanner: LinearLayout
     private lateinit var cueText: TextView
 
     private lateinit var proPanel: ScrollView
     private var zoomSeekBar: SeekBar? = null
-    private lateinit var directorPanel: ScrollView
-    private lateinit var directorContent: LinearLayout
+    private var evLabelView: TextView? = null
 
     private val lensButtons = mutableMapOf<String, TextView>()
     private var currentLens = "wide"
@@ -68,13 +80,16 @@ class MainActivity : AppCompatActivity() {
     private var lastTallyState = "standby"
     private var lastCue = ""
     private var currentHubHost = "192.168.1.98"
+    private var hubStateLabel = "HUB"
+    private var statsSuffix = "1080p • --fps"
     private var isDimmed = false
+    private var isCleanMode = false
     private var showSceneBar = true
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
     private fun dpf(v: Float): Float = v * resources.displayMetrics.density
 
-    private fun pillBg(fillHex: String, strokeHex: String? = null, radiusDp: Float = 20f): GradientDrawable =
+    private fun pillBg(fillHex: String, strokeHex: String? = null, radiusDp: Float = 18f): GradientDrawable =
         GradientDrawable().apply {
             setColor(Color.parseColor(fillHex))
             cornerRadius = dpf(radiusDp)
@@ -83,18 +98,21 @@ class MainActivity : AppCompatActivity() {
 
     private fun makePillButton(
         label: String,
-        fillHex: String = "#B8141822",
+        fillHex: String = "#CC111622",
         textColor: Int = Color.WHITE,
-        strokeHex: String? = "#38FFFFFF",
-        mono: Boolean = false
+        strokeHex: String? = "#33FFFFFF",
+        mono: Boolean = false,
+        textSp: Float = 11f,
+        padH: Int = 10,
+        padV: Int = 6
     ): TextView = TextView(this).apply {
         text = label
         setTextColor(textColor)
-        textSize = 12f
+        textSize = textSp
         typeface = if (mono) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
         gravity = Gravity.CENTER
         background = pillBg(fillHex, strokeHex)
-        setPadding(dp(11), dp(6), dp(11), dp(6))
+        setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
         isClickable = true
         isFocusable = true
     }
@@ -103,6 +121,11 @@ class MainActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+            }
+        }
         hideSystemBars()
 
         val prefs = getSharedPreferences("studiocam", Context.MODE_PRIVATE)
@@ -112,21 +135,26 @@ class MainActivity : AppCompatActivity() {
         transport = StudioCamTransport(devId)
         cameraEngine = Camera2Engine(this)
         intercom = IntercomManager(this)
+        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+        accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         val root = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
 
-        // 16:9 centered viewfinder container (1080p Full HD, pinch-to-zoom + tap-to-autofocus enabled)
+        // 16:9 Viewfinder Surface + Guides + Focus Reticle
         vfWrap = FrameLayout(this).apply { setBackgroundColor(Color.BLACK) }
         surfaceView = SurfaceView(this)
         surfaceView.holder.setFixedSize(1920, 1080)
         vfWrap.addView(surfaceView, FrameLayout.LayoutParams(-1, -1))
 
-        gridView = ViewfinderGridView(this).apply { visibility = View.GONE }
+        gridView = ViewfinderGridView(this).apply {
+            guideMode = ViewfinderGridView.GuideMode.THIRDS
+            showHorizonLevel = true
+            visibility = View.VISIBLE
+        }
         vfWrap.addView(gridView, FrameLayout.LayoutParams(-1, -1))
 
         focusReticle = FocusReticleView(this)
         vfWrap.addView(focusReticle, FrameLayout.LayoutParams(-1, -1))
-
         root.addView(vfWrap, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
 
         vfWrap.post {
@@ -138,95 +166,91 @@ class MainActivity : AppCompatActivity() {
                 vfWrap.layoutParams = FrameLayout.LayoutParams(targetW, targetH, Gravity.CENTER)
             }
         }
-
         setupViewfinderGestures()
 
+        // Always-visible Broadcast Tally Border Frame
         tallyFrame = TallyFrameView(this)
         root.addView(tallyFrame, FrameLayout.LayoutParams(-1, -1))
 
-        // Floating Zoom badge
-        zoomBadge = makePillButton("1.0x", "#B8000000", Color.parseColor("#FACC15"), "#66FACC15", mono = true).apply {
-            visibility = View.GONE
+        // HUD Overlay Layer (hidden smoothly when Clean Monitor Mode is active)
+        hudLayer = FrameLayout(this)
+        ViewCompat.setOnApplyWindowInsetsListener(hudLayer) { v, insets ->
+            val safe = insets.getInsets(WindowInsetsCompat.Type.displayCutout() or WindowInsetsCompat.Type.systemBars())
+            v.setPadding(
+                maxOf(safe.left, dp(8)),
+                maxOf(safe.top, dp(6)),
+                maxOf(safe.right, dp(8)),
+                maxOf(safe.bottom, dp(6))
+            )
+            insets
         }
-        root.addView(zoomBadge, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            bottomMargin = dp(64)
-        })
+        root.addView(hudLayer, FrameLayout.LayoutParams(-1, -1))
 
-        // --- TOP BROADCAST BAR (DroidCam clean minimal style) ---
+        // --- TOP BAR: 3 Clean Zones (Tally Left | Stream & Hub Center | Utilities Right) ---
         val topBar = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(12), dp(14), dp(8))
+            setPadding(dp(4), dp(2), dp(4), dp(4))
         }
 
-        tallyPill = makePillButton("STANDBY", "#CC242936", Color.WHITE, "#556075")
-        hubPill = makePillButton("HUB: $currentHubHost", "#CC141822", Color.parseColor("#F59E0B"), "#F59E0B", mono = true).apply {
+        tallyPill = makePillButton("STANDBY", "#D91C2230", Color.WHITE, "#475569", padH = 12, padV = 6)
+        hubStatsPill = makePillButton("● $currentHubHost • 1080p • ${readBatteryPct()}%", "#CC0B0F17", Color.parseColor("#F59E0B"), "#475569", mono = true, padH = 11, padV = 6).apply {
             setOnClickListener { showHubDialog() }
         }
-        statsPill = makePillButton("1080p • --fps • ${readBatteryPct()}%", "#B310131A", Color.parseColor("#CBD5E1"), "#334155", mono = true)
-
-        micVuBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-            max = 100
-            progress = 0
-            progressTintList = ColorStateList.valueOf(Color.parseColor("#10B981"))
-            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#334155"))
-            layoutParams = LinearLayout.LayoutParams(dp(44), dp(8))
-        }
-
-        headsetPill = makePillButton("MUTED", "#E6F59E0B", Color.BLACK, null).apply {
+        headsetPill = makePillButton("🔇 MUTED", "#E6F59E0B", Color.BLACK, null, padH = 9, padV = 6).apply {
             setOnClickListener {
                 intercom.allowSpeakerOverride = !intercom.allowSpeakerOverride
                 refreshHeadsetBadge(intercom.headsetConnected)
             }
         }
-        scenesBtn = makePillButton("SCENES", "#CC1E293B", Color.parseColor("#38BDF8"), "#38BDF8").apply {
+        scenesBtn = makePillButton("SCENES", "#CC0E1B2E", Color.parseColor("#38BDF8"), "#38BDF8", padH = 9, padV = 6).apply {
             setOnClickListener {
                 showSceneBar = !showSceneBar
-                sceneScroll.visibility = if (showSceneBar && customSceneRow.childCount > 0) View.VISIBLE else View.GONE
+                sceneDock.visibility = if (showSceneBar && customSceneRow.childCount > 0) View.VISIBLE else View.GONE
                 setTextColor(if (showSceneBar) Color.parseColor("#38BDF8") else Color.parseColor("#94A3B8"))
             }
         }
-        dimBtn = makePillButton("DIM", "#CC141822", Color.WHITE, "#38FFFFFF").apply {
+        cleanBtn = makePillButton("CLEAN", "#CC111622", Color.WHITE, "#334155", padH = 9, padV = 6).apply {
+            setOnClickListener { setCleanMonitorMode(true) }
+        }
+        dimBtn = makePillButton("DIM", "#CC111622", Color.WHITE, "#334155", padH = 9, padV = 6).apply {
             setOnClickListener { toggleDimMode(true) }
         }
-        proBtn = makePillButton("PRO", "#CC141822", Color.WHITE, "#38FFFFFF").apply {
+        proBtn = makePillButton("⚙ PRO", "#CC1E293B", Color.parseColor("#FACC15"), "#FACC15", padH = 10, padV = 6).apply {
             setOnClickListener {
-                directorPanel.visibility = View.GONE
                 proPanel.visibility = if (proPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
-            }
-        }
-        dirBtn = makePillButton("DIR", "#CC141822", Color.WHITE, "#38FFFFFF").apply {
-            setOnClickListener {
-                proPanel.visibility = View.GONE
-                directorPanel.visibility = if (directorPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
         }
 
         topBar.addView(tallyPill)
         topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-        topBar.addView(hubPill)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-        topBar.addView(statsPill)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-        topBar.addView(micVuBar)
+        topBar.addView(hubStatsPill)
         topBar.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
         topBar.addView(headsetPill)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
         topBar.addView(scenesBtn)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        topBar.addView(cleanBtn)
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
         topBar.addView(dimBtn)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
         topBar.addView(proBtn)
-        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-        topBar.addView(dirBtn)
-        root.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
+        hudLayer.addView(topBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
 
-        // --- DIRECTOR CUE BANNER ---
+        // Floating Zoom Pill (Top-Center below Top Bar — never overlaps Scene Bar)
+        zoomBadge = makePillButton("1.0x", "#CC070A0F", Color.parseColor("#FACC15"), "#80FACC15", mono = true, textSp = 12f).apply {
+            visibility = View.GONE
+        }
+        hudLayer.addView(zoomBadge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(44)
+        })
+
+        // --- DIRECTOR VISUAL CUE BANNER ---
         cueBanner = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
-            background = pillBg("#FACC15", "#CA8A04", 14f)
-            setPadding(dp(14), dp(8), dp(14), dp(8))
+            background = pillBg("#FACC15", "#CA8A04", 16f)
+            setPadding(dp(14), dp(8), dp(10), dp(8))
             visibility = View.GONE
         }
         cueText = TextView(this).apply {
@@ -234,7 +258,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textSize = 14f
         }
-        val ackBtn = makePillButton("COPY", "#111827", Color.WHITE, null).apply {
+        val ackBtn = makePillButton("👍 COPY", "#111827", Color.WHITE, null).apply {
             setOnClickListener {
                 transport.sendCueAck(lastCue)
                 cueBanner.visibility = View.GONE
@@ -243,133 +267,168 @@ class MainActivity : AppCompatActivity() {
         cueBanner.addView(cueText)
         cueBanner.addView(Space(this), LinearLayout.LayoutParams(dp(10), 1))
         cueBanner.addView(ackBtn)
-        root.addView(cueBanner, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
-            topMargin = dp(56)
+        hudLayer.addView(cueBanner, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+            topMargin = dp(46)
         })
 
-        // --- PAUSED BANNER (shows when camera source is deactivated in OBS) ---
-        pausedBanner = makePillButton("⏸ PAUSED — OBS SOURCE DEACTIVATED (TAP PLAY TO RESUME)", "#D9F59E0B", Color.BLACK, "#FACC15", mono = false).apply {
-            visibility = View.GONE
-            setOnClickListener { togglePauseVideo() }
+        // --- LEFT ERGONOMIC THUMB RAIL (Lenses + Torch + Framing Grid) ---
+        val leftRail = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = pillBg("#C80B0F17", "#28FFFFFF", 18f)
+            setPadding(dp(6), dp(8), dp(6), dp(8))
         }
-        root.addView(pausedBanner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
-
-        // --- CUSTOM SCENE QUICK BAR (configured inside OBS Dock) ---
-        sceneScroll = HorizontalScrollView(this).apply {
-            isHorizontalScrollBarEnabled = false
-            visibility = View.GONE
-        }
-        customSceneRow = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(4), dp(14), dp(4))
-        }
-        sceneScroll.addView(customSceneRow)
-        root.addView(sceneScroll, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM).apply {
-            bottomMargin = dp(56)
-        })
-
-        // --- BOTTOM CONTROL DOCK ---
-        val bottomBar = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(14), dp(8), dp(14), dp(14))
-        }
-
-        listOf("0.5x" to "ultra_wide", "1x" to "wide", "2x" to "telephoto", "Front" to "front").forEach { (label, lens) ->
+        listOf("0.5×" to "ultra_wide", "1×" to "wide", "2×" to "telephoto", "FRNT" to "front").forEach { (label, lens) ->
             val btn = makePillButton(
                 label,
-                if (lens == currentLens) "#FACC15" else "#B8141822",
+                if (lens == currentLens) "#FACC15" else "#161E2E",
                 if (lens == currentLens) Color.BLACK else Color.WHITE,
-                "#38FFFFFF"
+                if (lens == currentLens) "#FDE047" else "#28FFFFFF",
+                textSp = 11f, padH = 8, padV = 7
             ).apply {
+                minWidth = dp(52)
                 setOnClickListener { selectLens(lens) }
             }
             lensButtons[lens] = btn
-            bottomBar.addView(btn)
-            bottomBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
+            leftRail.addView(btn)
+            leftRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(5)))
         }
-
-        torchBtn = makePillButton("TORCH", "#B8141822", Color.WHITE, "#38FFFFFF").apply {
+        torchBtn = makePillButton("⚡ LED", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 6, padV = 6).apply {
+            minWidth = dp(52)
             setOnClickListener {
                 val on = cameraEngine.toggleTorch()
-                background = pillBg(if (on) "#FACC15" else "#B8141822", "#38FFFFFF")
+                background = pillBg(if (on) "#FACC15" else "#161E2E", "#28FFFFFF")
                 setTextColor(if (on) Color.BLACK else Color.WHITE)
             }
         }
-        bottomBar.addView(torchBtn)
+        leftRail.addView(torchBtn)
+        leftRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(5)))
+        gridCycleBtn = makePillButton("⊞ 3x3", "#161E2E", Color.parseColor("#38BDF8"), "#38BDF8", textSp = 10f, padH = 6, padV = 6).apply {
+            minWidth = dp(52)
+            setOnClickListener { cycleGridGuide() }
+        }
+        leftRail.addView(gridCycleBtn)
+        hudLayer.addView(leftRail, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
 
-        bottomBar.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
+        // --- RIGHT ERGONOMIC THUMB RAIL (AE Lock + Pause/Play + Copy + PTT + VU) ---
+        val rightRail = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = pillBg("#C80B0F17", "#28FFFFFF", 18f)
+            setPadding(dp(7), dp(8), dp(7), dp(8))
+        }
 
-        pauseBtn = makePillButton("PAUSE", "#CC334155", Color.WHITE, "#64748B").apply {
+        lockBtn = makePillButton("🔓 AE", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 8, padV = 6).apply {
+            minWidth = dp(64)
+            setOnClickListener {
+                val next = !cameraEngine.aeAfLocked
+                cameraEngine.setAeAfLocked(next)
+                text = if (next) "🔒 LOCK" else "🔓 AE"
+                background = pillBg(if (next) "#FACC15" else "#161E2E", "#28FFFFFF")
+                setTextColor(if (next) Color.BLACK else Color.WHITE)
+            }
+        }
+        rightRail.addView(lockBtn)
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+
+        pauseBtn = makePillButton("⏸ PAUSE", "#1E293B", Color.WHITE, "#475569", textSp = 11f, padH = 8, padV = 8).apply {
+            minWidth = dp(64)
             setOnClickListener { togglePauseVideo() }
         }
-        bottomBar.addView(pauseBtn)
-        bottomBar.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
+        rightRail.addView(pauseBtn)
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
 
-        val copyQuickBtn = makePillButton("COPY", "#CC1D4ED8", Color.WHITE, "#60A5FA").apply {
+        val copyQuickBtn = makePillButton("👍 COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 11f, padH = 8, padV = 8).apply {
+            minWidth = dp(64)
             setOnClickListener {
                 transport.sendCueAck(lastCue.ifEmpty { "READY" })
                 cueBanner.visibility = View.GONE
                 Toast.makeText(this@MainActivity, "Sent COPY ack", Toast.LENGTH_SHORT).show()
             }
         }
-        bottomBar.addView(copyQuickBtn)
-        bottomBar.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
+        rightRail.addView(copyQuickBtn)
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
 
-        val pttBtn = makePillButton("HOLD PTT", "#E6D97706", Color.WHITE, "#FBBF24").apply {
-            setPadding(dp(16), dp(9), dp(16), dp(9))
+        val pttBtn = makePillButton("🎙 PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 8, padV = 11).apply {
+            minWidth = dp(64)
             setOnTouchListener { v, ev ->
                 when (ev.action) {
                     MotionEvent.ACTION_DOWN -> {
                         intercom.setPttActive(true)
-                        (v as TextView).text = "TALKING..."
+                        (v as TextView).text = "🔴 TALK"
                         v.background = pillBg("#FF1E2D", "#FCA5A5")
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         intercom.setPttActive(false)
-                        (v as TextView).text = "HOLD PTT"
-                        v.background = pillBg("#E6D97706", "#FBBF24")
+                        (v as TextView).text = "🎙 PTT"
+                        v.background = pillBg("#D97706", "#FBBF24")
                     }
                 }
                 true
             }
         }
-        bottomBar.addView(pttBtn)
-        root.addView(bottomBar, FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM))
+        rightRail.addView(pttBtn)
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(5)))
 
-        // --- PRO MANUAL CONTROLS DRAWER ---
-        proPanel = buildProDrawer()
-        root.addView(proPanel, FrameLayout.LayoutParams(dp(290), -1, Gravity.END).apply {
-            topMargin = dp(52)
-            bottomMargin = dp(58)
-            rightMargin = dp(12)
-        })
+        micVuBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 100
+            progress = 0
+            progressTintList = ColorStateList.valueOf(Color.parseColor("#10B981"))
+            progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
+            layoutParams = LinearLayout.LayoutParams(dp(58), dp(6))
+        }
+        rightRail.addView(micVuBar)
+        hudLayer.addView(rightRail, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
 
-        // --- IN-APP DIRECTOR MANAGER DRAWER ---
-        directorPanel = ScrollView(this).apply {
-            background = pillBg("#EC11151E", "#334155", 16f)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+        // --- BOTTOM SCENE SWITCHER DOCK (Centered between Rails; 1x PVW • 2x LIVE) ---
+        sceneDock = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = pillBg("#CC0B0F17", "#2B374F", 16f)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
             visibility = View.GONE
         }
-        directorContent = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        directorContent.addView(makeSectionTitle("IN-APP DIRECTOR CONSOLE"))
-        directorContent.addView(makeSubtitle("Connect OBS Hub ($currentHubHost:47471) to manage scenes & cameras."))
-        directorPanel.addView(directorContent)
-        root.addView(directorPanel, FrameLayout.LayoutParams(dp(340), -1, Gravity.END).apply {
-            topMargin = dp(52)
-            bottomMargin = dp(58)
-            rightMargin = dp(12)
+        val hintPill = makePillButton("1× PVW • 2× LIVE", "#161E2E", Color.parseColor("#94A3B8"), "#334155", textSp = 9f, padH = 7, padV = 4)
+        val sceneScroll = HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false
+        }
+        customSceneRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        sceneScroll.addView(customSceneRow)
+        sceneDock.addView(hintPill)
+        sceneDock.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
+        sceneDock.addView(sceneScroll, LinearLayout.LayoutParams(-2, -2))
+        hudLayer.addView(sceneDock, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+            leftMargin = dp(76)
+            rightMargin = dp(84)
+            bottomMargin = dp(6)
         })
 
-        // --- BATTERY-SAVER DIM OVERLAY (DroidCam style) ---
+        // --- PRO SLIDE-OVER DRAWER ---
+        proPanel = buildProDrawer()
+        hudLayer.addView(proPanel, FrameLayout.LayoutParams(dp(310), -1, Gravity.END).apply {
+            topMargin = dp(44)
+            bottomMargin = dp(52)
+            rightMargin = dp(86)
+        })
+
+        // --- PAUSED BANNER (Always visible outside Clean Monitor hide so operator knows video is stopped) ---
+        pausedBanner = makePillButton("⏸ PAUSED — OBS DEACTIVATED (TAP TO RESUME)", "#E6F59E0B", Color.BLACK, "#FACC15", textSp = 13f, padH = 16, padV = 10).apply {
+            visibility = View.GONE
+            setOnClickListener { togglePauseVideo() }
+        }
+        root.addView(pausedBanner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+
+        // --- OLED BATTERY-SAVER DIM OVERLAY ---
         dimOverlay = FrameLayout(this).apply {
             setBackgroundColor(Color.parseColor("#EE000000"))
             visibility = View.GONE
             setOnClickListener { toggleDimMode(false) }
         }
         dimOverlay.addView(TextView(this).apply {
-            text = "POWER SAVE DIM MODE\nStreaming continues • Tap screen to wake"
+            text = "POWER SAVE DIM MODE\nStream continues • Tap screen to wake"
             setTextColor(Color.parseColor("#64748B"))
             gravity = Gravity.CENTER
             textSize = 14f
@@ -380,6 +439,23 @@ class MainActivity : AppCompatActivity() {
         setContentView(root)
         wireCallbacks()
         ensurePermissions()
+    }
+
+    private fun cycleGridGuide() {
+        val modes = ViewfinderGridView.GuideMode.values()
+        val next = modes[(gridView.guideMode.ordinal + 1) % modes.size]
+        gridView.guideMode = next
+        gridCycleBtn.text = "⊞ ${next.label}"
+        gridView.visibility = if (next == ViewfinderGridView.GuideMode.NONE && !gridView.showHorizonLevel) View.GONE else View.VISIBLE
+    }
+
+    private fun setCleanMonitorMode(clean: Boolean) {
+        isCleanMode = clean
+        proPanel.visibility = View.GONE
+        hudLayer.visibility = if (clean) View.GONE else View.VISIBLE
+        if (clean) {
+            Toast.makeText(this, "Clean Monitor Mode — double-tap viewfinder to restore UI", Toast.LENGTH_SHORT).show()
+        }
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -394,24 +470,26 @@ class MainActivity : AppCompatActivity() {
         })
 
         val tapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
-            override fun onSingleTapUp(e: MotionEvent): Boolean {
-                // Close open drawers on tap, otherwise trigger Tap-to-Autofocus like normal camera!
-                if (proPanel.visibility == View.VISIBLE || directorPanel.visibility == View.VISIBLE) {
+            override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (proPanel.visibility == View.VISIBLE) {
                     proPanel.visibility = View.GONE
-                    directorPanel.visibility = View.GONE
                     return true
                 }
                 val w = vfWrap.width.toFloat().coerceAtLeast(1f)
                 val h = vfWrap.height.toFloat().coerceAtLeast(1f)
-                focusReticle.showTap(e.x, e.y)
+                focusReticle.showTap(e.x, e.y, cameraEngine.getExposureLabel())
                 cameraEngine.triggerTapToFocus(e.x / w, e.y / h)
                 return true
             }
 
             override fun onDoubleTap(e: MotionEvent): Boolean {
-                val z = cameraEngine.setZoom(1.0f)
-                showZoomBadge(z)
-                zoomSeekBar?.progress = 0
+                if (isCleanMode) {
+                    setCleanMonitorMode(false)
+                } else {
+                    val z = cameraEngine.setZoom(1.0f)
+                    showZoomBadge(z)
+                    zoomSeekBar?.progress = 0
+                }
                 return true
             }
         })
@@ -442,8 +520,8 @@ class MainActivity : AppCompatActivity() {
             pauseBtn.background = pillBg("#E610B981", "#6EE7B7")
             pauseBtn.setTextColor(Color.BLACK)
         } else {
-            pauseBtn.text = "PAUSE"
-            pauseBtn.background = pillBg("#CC334155", "#64748B")
+            pauseBtn.text = "⏸ PAUSE"
+            pauseBtn.background = pillBg("#1E293B", "#475569")
             pauseBtn.setTextColor(Color.WHITE)
         }
         transport.sendTelemetry(readBatteryPct(), intercom.headsetConnected, "ifb_one_way", nextPaused)
@@ -459,104 +537,81 @@ class MainActivity : AppCompatActivity() {
 
     private fun buildProDrawer(): ScrollView {
         val scroll = ScrollView(this).apply {
-            background = pillBg("#EC11151E", "#334155", 16f)
-            setPadding(dp(14), dp(14), dp(14), dp(14))
+            background = pillBg("#F00C1018", "#334155", 16f)
+            setPadding(dp(14), dp(12), dp(14), dp(14))
             visibility = View.GONE
         }
         val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        box.addView(makeSectionTitle("PRO CAMERA CONTROLS"))
+        fun styleChoice(active: TextView, vararg others: TextView) {
+            active.background = pillBg("#FACC15", "#FDE047"); active.setTextColor(Color.BLACK)
+            others.forEach {
+                it.background = pillBg("#161E2E", "#334155"); it.setTextColor(Color.WHITE)
+            }
+        }
 
+        box.addView(makeSectionTitle("VIDEO & STREAM"))
         val resRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btn1080 = makePillButton("1080p FHD", "#FACC15", Color.BLACK, "#38FFFFFF")
-        val btn720 = makePillButton("720p HD", "#B8141822", Color.WHITE, "#38FFFFFF")
+        val btn1080 = makePillButton("1080p", "#FACC15", Color.BLACK, "#FDE047")
+        val btn720 = makePillButton("720p", "#161E2E", Color.WHITE, "#334155")
+        val btn30 = makePillButton("30 FPS", "#FACC15", Color.BLACK, "#FDE047")
+        val btn60 = makePillButton("60 FPS", "#161E2E", Color.WHITE, "#334155")
         btn1080.setOnClickListener {
-            surfaceView.holder.setFixedSize(1920, 1080)
-            cameraEngine.setResolution(1920, 1080)
-            btn1080.background = pillBg("#FACC15", "#38FFFFFF"); btn1080.setTextColor(Color.BLACK)
-            btn720.background = pillBg("#B8141822", "#38FFFFFF"); btn720.setTextColor(Color.WHITE)
+            surfaceView.holder.setFixedSize(1920, 1080); cameraEngine.setResolution(1920, 1080); styleChoice(btn1080, btn720)
         }
         btn720.setOnClickListener {
-            surfaceView.holder.setFixedSize(1280, 720)
-            cameraEngine.setResolution(1280, 720)
-            btn720.background = pillBg("#FACC15", "#38FFFFFF"); btn720.setTextColor(Color.BLACK)
-            btn1080.background = pillBg("#B8141822", "#38FFFFFF"); btn1080.setTextColor(Color.WHITE)
+            surfaceView.holder.setFixedSize(1280, 720); cameraEngine.setResolution(1280, 720); styleChoice(btn720, btn1080)
         }
-        resRow.addView(btn1080)
-        resRow.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
-        resRow.addView(btn720)
+        btn30.setOnClickListener { cameraEngine.setCodecAndFps(cameraEngine.useHevc, 30); styleChoice(btn30, btn60) }
+        btn60.setOnClickListener { cameraEngine.setCodecAndFps(cameraEngine.useHevc, 60); styleChoice(btn60, btn30) }
+        resRow.addView(btn1080); resRow.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        resRow.addView(btn720); resRow.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
+        resRow.addView(btn30); resRow.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        resRow.addView(btn60)
         box.addView(resRow)
-        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(7)))
 
-        val codecFpsRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-        val btn30 = makePillButton("30 FPS", "#FACC15", Color.BLACK, "#38FFFFFF")
-        val btn60 = makePillButton("60 FPS", "#B8141822", Color.WHITE, "#38FFFFFF")
-        val btnH264 = makePillButton("H.264", "#FACC15", Color.BLACK, "#38FFFFFF")
-        val btnHevc = makePillButton("HEVC", "#B8141822", Color.WHITE, "#38FFFFFF")
-        fun stylePair(active: TextView, inactive: TextView) {
-            active.background = pillBg("#FACC15", "#38FFFFFF"); active.setTextColor(Color.BLACK)
-            inactive.background = pillBg("#B8141822", "#38FFFFFF"); inactive.setTextColor(Color.WHITE)
-        }
-        btn30.setOnClickListener {
-            cameraEngine.setCodecAndFps(cameraEngine.useHevc, 30)
-            stylePair(btn30, btn60)
-        }
-        btn60.setOnClickListener {
-            cameraEngine.setCodecAndFps(cameraEngine.useHevc, 60)
-            stylePair(btn60, btn30)
-        }
-        btnH264.setOnClickListener {
-            cameraEngine.setCodecAndFps(false, cameraEngine.currentFps)
-            stylePair(btnH264, btnHevc)
-        }
-        btnHevc.setOnClickListener {
-            cameraEngine.setCodecAndFps(true, cameraEngine.currentFps)
-            stylePair(btnHevc, btnH264)
-        }
-        codecFpsRow.addView(btn30)
-        codecFpsRow.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-        codecFpsRow.addView(btn60)
-        codecFpsRow.addView(Space(this), LinearLayout.LayoutParams(dp(12), 1))
-        codecFpsRow.addView(btnH264)
-        codecFpsRow.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-        codecFpsRow.addView(btnHevc)
-        box.addView(codecFpsRow)
-        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
+        val codecBrRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        val btnH264 = makePillButton("H264", "#FACC15", Color.BLACK, "#FDE047")
+        val btnHevc = makePillButton("HEVC", "#161E2E", Color.WHITE, "#334155")
+        val btn6M = makePillButton("6M", "#161E2E", Color.WHITE, "#334155")
+        val btn12M = makePillButton("12M", "#FACC15", Color.BLACK, "#FDE047")
+        val btn18M = makePillButton("18M", "#161E2E", Color.WHITE, "#334155")
+        btnH264.setOnClickListener { cameraEngine.setCodecAndFps(false, cameraEngine.currentFps); styleChoice(btnH264, btnHevc) }
+        btnHevc.setOnClickListener { cameraEngine.setCodecAndFps(true, cameraEngine.currentFps); styleChoice(btnHevc, btnH264) }
+        btn6M.setOnClickListener { cameraEngine.setBitrateMbps(6); styleChoice(btn6M, btn12M, btn18M) }
+        btn12M.setOnClickListener { cameraEngine.setBitrateMbps(12); styleChoice(btn12M, btn6M, btn18M) }
+        btn18M.setOnClickListener { cameraEngine.setBitrateMbps(18); styleChoice(btn18M, btn6M, btn12M) }
+        codecBrRow.addView(btnH264); codecBrRow.addView(Space(this), LinearLayout.LayoutParams(dp(4), 1))
+        codecBrRow.addView(btnHevc); codecBrRow.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
+        codecBrRow.addView(btn6M); codecBrRow.addView(Space(this), LinearLayout.LayoutParams(dp(4), 1))
+        codecBrRow.addView(btn12M); codecBrRow.addView(Space(this), LinearLayout.LayoutParams(dp(4), 1))
+        codecBrRow.addView(btn18M)
+        box.addView(codecBrRow)
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
 
-        val autoDiscoverBtn = makePillButton("Auto-Discover OBS PC (UDP)", "#1E3A8A", Color.WHITE, "#60A5FA").apply {
-            setOnClickListener {
-                transport.discoverHub()
-                Toast.makeText(this@MainActivity, "Scanning LAN for OBS StudioCam Hub...", Toast.LENGTH_SHORT).show()
-            }
+        box.addView(makeSectionTitle("EXPOSURE & OPTICS"))
+        val evRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
+        val evMinus = makePillButton("EV −", "#161E2E", Color.WHITE, "#334155")
+        val evVal = makePillButton("EV +0.0", "#0B0F17", Color.parseColor("#38BDF8"), "#334155", mono = true)
+        evLabelView = evVal
+        val evPlus = makePillButton("EV +", "#161E2E", Color.WHITE, "#334155")
+        evMinus.setOnClickListener {
+            val l = cameraEngine.adjustExposureSteps(-1); evVal.text = l; focusReticle.updateEvBadge(l)
         }
-        box.addView(autoDiscoverBtn)
-        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
-
-        val camMicToggle = CheckBox(this).apply {
-            text = "Stream Phone Mic Audio to OBS"
-            setTextColor(Color.WHITE)
-            isChecked = true
-            setOnCheckedChangeListener { _, checked ->
-                cameraEngine.camAudioEnabled = checked
-            }
+        evPlus.setOnClickListener {
+            val l = cameraEngine.adjustExposureSteps(1); evVal.text = l; focusReticle.updateEvBadge(l)
         }
-        box.addView(camMicToggle)
-
-        val gridToggle = CheckBox(this).apply {
-            text = "Show Rule-of-Thirds Grid"
-            setTextColor(Color.WHITE)
-            isChecked = false
-            setOnCheckedChangeListener { _, checked ->
-                gridView.visibility = if (checked) View.VISIBLE else View.GONE
-            }
-        }
-        box.addView(gridToggle)
+        evRow.addView(evMinus); evRow.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
+        evRow.addView(evVal, LinearLayout.LayoutParams(0, -2, 1f))
+        evRow.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1)); evRow.addView(evPlus)
+        box.addView(evRow)
         box.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
 
         fun addSlider(title: String, minVal: Int, maxVal: Int, initVal: Int, unit: String, onSet: (Int, TextView) -> Unit): SeekBar {
             val lbl = TextView(this).apply {
                 text = "$title: $initVal$unit"
-                setTextColor(Color.parseColor("#E2E8F0"))
-                textSize = 12f
+                setTextColor(Color.parseColor("#CBD5E1"))
+                textSize = 11f
                 typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             }
             val bar = SeekBar(this).apply {
@@ -572,35 +627,60 @@ class MainActivity : AppCompatActivity() {
                     override fun onStopTrackingTouch(sb: SeekBar?) {}
                 })
             }
-            box.addView(lbl)
-            box.addView(bar)
-            box.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
+            box.addView(lbl); box.addView(bar); box.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
             return bar
         }
 
-        addSlider("ISO", 100, 3200, 400, "") { iso, _ ->
-            cameraEngine.applyRemoteCommand(JSONObject().put("iso", iso))
-        }
-        addSlider("WB Kelvin", 2800, 7500, 4800, "K") { k, _ ->
-            cameraEngine.applyRemoteCommand(JSONObject().put("wbKelvin", k))
-        }
-        addSlider("Manual Focus", 0, 100, 50, "%") { pct, _ ->
-            cameraEngine.applyRemoteCommand(JSONObject().put("focusDist", pct / 100.0))
-        }
+        addSlider("ISO", 100, 3200, 400, "") { iso, _ -> cameraEngine.applyRemoteCommand(JSONObject().put("iso", iso)) }
+        addSlider("WB Kelvin", 2800, 7500, 4800, "K") { k, _ -> cameraEngine.applyRemoteCommand(JSONObject().put("wbKelvin", k)) }
+        addSlider("Manual Focus", 0, 100, 50, "%") { pct, _ -> cameraEngine.applyRemoteCommand(JSONObject().put("focusDist", pct / 100.0)) }
         zoomSeekBar = addSlider("Zoom", 10, 60, 10, "x") { z10, lbl ->
             val z = z10 / 10.0f
             lbl.text = "Zoom: ${"%.1f".format(z)}x"
             cameraEngine.setZoom(z)
         }
 
-        val autoBtn = makePillButton("Reset to Auto AE / AF / AWB", "#CC1D4ED8", Color.WHITE, "#60A5FA").apply {
+        val autoBtn = makePillButton("Reset Auto AE / AF / AWB", "#1D4ED8", Color.WHITE, "#60A5FA").apply {
             setOnClickListener {
                 cameraEngine.resetToAuto()
                 zoomSeekBar?.progress = 0
+                evLabelView?.text = "EV +0.0"
+                lockBtn.text = "🔓 AE"
+                lockBtn.background = pillBg("#161E2E", "#28FFFFFF"); lockBtn.setTextColor(Color.WHITE)
                 showZoomBadge(1.0f)
             }
         }
         box.addView(autoBtn)
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
+
+        box.addView(makeSectionTitle("GUIDES & HUB"))
+        val levelToggle = CheckBox(this).apply {
+            text = "Horizon Level Gauge"
+            setTextColor(Color.WHITE)
+            isChecked = true
+            setOnCheckedChangeListener { _, checked ->
+                gridView.showHorizonLevel = checked
+                gridView.visibility = if (gridView.guideMode == ViewfinderGridView.GuideMode.NONE && !checked) View.GONE else View.VISIBLE
+            }
+        }
+        box.addView(levelToggle)
+
+        val camMicToggle = CheckBox(this).apply {
+            text = "Capture Phone Mic PCM (Bypassed in OBS Mixer)"
+            setTextColor(Color.parseColor("#94A3B8"))
+            isChecked = false
+            setOnCheckedChangeListener { _, checked -> cameraEngine.camAudioEnabled = checked }
+        }
+        box.addView(camMicToggle)
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+
+        val autoDiscoverBtn = makePillButton("Auto-Discover OBS PC (UDP)", "#1E3A8A", Color.WHITE, "#60A5FA").apply {
+            setOnClickListener {
+                transport.discoverHub()
+                Toast.makeText(this@MainActivity, "Scanning LAN for OBS StudioCam Hub...", Toast.LENGTH_SHORT).show()
+            }
+        }
+        box.addView(autoDiscoverBtn)
         scroll.addView(box)
         return scroll
     }
@@ -608,16 +688,9 @@ class MainActivity : AppCompatActivity() {
     private fun makeSectionTitle(txt: String): TextView = TextView(this).apply {
         text = txt
         setTextColor(Color.parseColor("#FACC15"))
-        textSize = 13f
+        textSize = 10f
         typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-        setPadding(0, 0, 0, dp(8))
-    }
-
-    private fun makeSubtitle(txt: String): TextView = TextView(this).apply {
-        text = txt
-        setTextColor(Color.parseColor("#94A3B8"))
-        textSize = 12f
-        typeface = Typeface.SANS_SERIF
+        setPadding(0, 0, 0, dp(6))
     }
 
     private fun selectLens(lens: String) {
@@ -626,7 +699,7 @@ class MainActivity : AppCompatActivity() {
         zoomSeekBar?.progress = 0
         lensButtons.forEach { (k, btn) ->
             val active = (k == lens)
-            btn.background = pillBg(if (active) "#FACC15" else "#B8141822", "#38FFFFFF")
+            btn.background = pillBg(if (active) "#FACC15" else "#161E2E", if (active) "#FDE047" else "#28FFFFFF")
             btn.setTextColor(if (active) Color.BLACK else Color.WHITE)
         }
     }
@@ -634,19 +707,27 @@ class MainActivity : AppCompatActivity() {
     private fun refreshHeadsetBadge(hasEar: Boolean) {
         runOnUiThread {
             if (hasEar) {
-                headsetPill.text = "EAR READY"
+                headsetPill.text = "🎧 IFB"
                 headsetPill.background = pillBg("#E610B981", null)
                 headsetPill.setTextColor(Color.BLACK)
             } else if (intercom.allowSpeakerOverride) {
-                headsetPill.text = "SPEAKER ON"
+                headsetPill.text = "🔊 SPK"
                 headsetPill.background = pillBg("#E6EF4444", null)
                 headsetPill.setTextColor(Color.WHITE)
             } else {
-                headsetPill.text = "MUTED"
+                headsetPill.text = "🔇 MUTED"
                 headsetPill.background = pillBg("#E6F59E0B", null)
                 headsetPill.setTextColor(Color.BLACK)
             }
         }
+    }
+
+    private fun refreshHubStatsPill() {
+        val online = transport.isHubConnected
+        val col = if (online) "#10B981" else "#F59E0B"
+        hubStatsPill.text = "● $hubStateLabel • $statsSuffix • ${readBatteryPct()}%"
+        hubStatsPill.setTextColor(Color.parseColor(col))
+        hubStatsPill.background = pillBg("#CC0B0F17", if (online) "#10B981" else "#475569")
     }
 
     private fun showHubDialog() {
@@ -658,14 +739,15 @@ class MainActivity : AppCompatActivity() {
         }
         AlertDialog.Builder(this)
             .setTitle("OBS Studio Hub IP")
-            .setMessage("Enter your OBS PC Wi-Fi IP (PC IP: 192.168.1.98) or 127.0.0.1 over ADB:")
+            .setMessage("Enter OBS PC Wi-Fi IP or 127.0.0.1 (USB adb reverse):")
             .setView(input)
             .setPositiveButton("Connect") { _, _ ->
                 val ip = input.text.toString().trim()
                 if (ip.isNotEmpty()) {
                     currentHubHost = ip
                     getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putString("hub_host", ip).apply()
-                    hubPill.text = "HUB: $ip"
+                    hubStateLabel = ip
+                    refreshHubStatsPill()
                     transport.reconnectHub(ip)
                 }
             }
@@ -687,7 +769,7 @@ class MainActivity : AppCompatActivity() {
             transport.sendVideoNAL(nal, isKey, isHevc, pts)
         }
         cameraEngine.onCamAudioPcm = { pcm, pts ->
-            transport.sendCamAudioPcm(pcm, pts)
+            if (cameraEngine.camAudioEnabled) transport.sendCamAudioPcm(pcm, pts)
         }
         cameraEngine.onMicLevel = { lvl ->
             runOnUiThread {
@@ -706,7 +788,8 @@ class MainActivity : AppCompatActivity() {
                 if (!transport.isHubConnected && ip != currentHubHost && !ip.startsWith("127.")) {
                     currentHubHost = ip
                     getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putString("hub_host", ip).apply()
-                    hubPill.text = "HUB: $hostName ($ip)"
+                    hubStateLabel = hostName
+                    refreshHubStatsPill()
                 }
             }
         }
@@ -718,21 +801,19 @@ class MainActivity : AppCompatActivity() {
         }
         cameraEngine.onStats = { fps, kbps ->
             runOnUiThread {
-                statsPill.text = "${cameraEngine.currentHeight}p • ${fps}fps • ${kbps}k • ${readBatteryPct()}%"
+                statsSuffix = "${cameraEngine.currentHeight}p•${fps}f•${kbps}k"
+                refreshHubStatsPill()
             }
         }
         transport.onMediaClientConnected = { cameraEngine.requestSyncFrame() }
         transport.onConnectionStateChanged = { hubOk, mediaOk ->
             runOnUiThread {
-                val label = when {
+                hubStateLabel = when {
                     hubOk && mediaOk -> "OBS LIVE"
                     hubOk -> "HUB OK"
-                    else -> "HUB: $currentHubHost"
+                    else -> currentHubHost
                 }
-                val col = if (hubOk) "#10B981" else "#F59E0B"
-                hubPill.text = label
-                hubPill.setTextColor(Color.parseColor(col))
-                hubPill.background = pillBg("#CC141822", col)
+                refreshHubStatsPill()
             }
         }
         intercom.onHeadsetChanged = { hasEar ->
@@ -750,13 +831,13 @@ class MainActivity : AppCompatActivity() {
                         tallyPill.setTextColor(Color.WHITE)
                     }
                     "preview" -> {
-                        tallyPill.text = "◐ PREVIEW • $pvw"
+                        tallyPill.text = "◐ PVW • $pvw"
                         tallyPill.background = pillBg("#00E676", "#86EFAC")
                         tallyPill.setTextColor(Color.BLACK)
                     }
                     else -> {
                         tallyPill.text = "STANDBY"
-                        tallyPill.background = pillBg("#CC242936", "#556075")
+                        tallyPill.background = pillBg("#D91C2230", "#475569")
                         tallyPill.setTextColor(Color.WHITE)
                     }
                 }
@@ -779,10 +860,7 @@ class MainActivity : AppCompatActivity() {
         transport.onRemoteCamSet = { cmd -> cameraEngine.applyRemoteCommand(cmd) }
         transport.onIntercomPacket = { pkt -> intercom.receiveIntercomPacket(pkt) }
         transport.onRosterSync = { roster ->
-            runOnUiThread {
-                rebuildCustomSceneBar(roster)
-                rebuildDirectorRoster(roster)
-            }
+            runOnUiThread { rebuildCustomSceneBar(roster) }
         }
 
         surfaceView.holder.addCallback(object : SurfaceHolder.Callback {
@@ -801,10 +879,11 @@ class MainActivity : AppCompatActivity() {
         transport.start(currentHubHost)
     }
 
+    @SuppressLint("ClickableViewAccessibility")
     private fun rebuildCustomSceneBar(roster: JSONObject) {
         customSceneRow.removeAllViews()
         if (!roster.optBoolean("allowMobileSceneSwitch", true)) {
-            sceneScroll.visibility = View.GONE
+            sceneDock.visibility = View.GONE
             return
         }
         val custom = roster.optJSONArray("customScenes")
@@ -812,19 +891,11 @@ class MainActivity : AppCompatActivity() {
         val count = custom?.length() ?: 0
         val useFallback = (count == 0 && fallback != null && fallback.length() > 0)
         if (count == 0 && !useFallback) {
-            sceneScroll.visibility = View.GONE
+            sceneDock.visibility = View.GONE
             return
         }
 
-        sceneScroll.visibility = if (showSceneBar) View.VISIBLE else View.GONE
-        customSceneRow.addView(TextView(this).apply {
-            text = "SCENE"
-            setTextColor(Color.parseColor("#94A3B8"))
-            textSize = 10f
-            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-            setPadding(0, 0, dp(8), 0)
-        })
-
+        sceneDock.visibility = if (showSceneBar) View.VISIBLE else View.GONE
         val pgm = roster.optString("programScene", "")
         val pvw = roster.optString("previewScene", "")
         val studio = roster.optBoolean("studioMode", false)
@@ -847,100 +918,55 @@ class MainActivity : AppCompatActivity() {
             val fill = when {
                 isLive -> "#E6FF1E2D"
                 isPvw -> "#E600E676"
-                else -> "#CC141822"
+                else -> "#161E2E"
             }
             val fg = if (isPvw) Color.BLACK else Color.WHITE
             val stroke = when {
                 isLive -> "#FCA5A5"
                 isPvw -> "#86EFAC"
-                else -> "#475569"
+                else -> "#334155"
             }
             val tag = when {
                 isLive -> "● $label"
                 isPvw -> "◐ $label"
                 else -> label
             }
-            customSceneRow.addView(makePillButton(tag, fill, fg, stroke).apply {
-                setOnClickListener { transport.sendCustomSceneSwitch(scene) }
+
+            val btn = makePillButton(tag, fill, fg, stroke, padH = 11, padV = 5)
+            val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    transport.sendObsCommand("set_preview_scene", scene)
+                    intercom.triggerTallyHaptic(false)
+                    return true
+                }
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    intercom.triggerTallyHaptic(true)
+                    transport.sendCustomSceneSwitch(scene)
+                    return true
+                }
             })
+            btn.setOnTouchListener { _, ev -> gd.onTouchEvent(ev) }
+            customSceneRow.addView(btn)
             customSceneRow.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
         }
     }
 
-    private fun rebuildDirectorRoster(roster: JSONObject) {
-        directorContent.removeAllViews()
-        directorContent.addView(makeSectionTitle("IN-APP DIRECTOR CONSOLE"))
-
-        val pgm = roster.optString("programScene", "")
-        val pvw = roster.optString("previewScene", "")
-        val studio = roster.optBoolean("studioMode", false)
-        directorContent.addView(makeSubtitle("PGM: $pgm" + if (studio) "  |  PVW: $pvw" else ""))
-        directorContent.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
-
-        val scenes = roster.optJSONArray("scenes")
-        if (scenes != null && scenes.length() > 0) {
-            val row = HorizontalScrollView(this)
-            val inner = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            for (i in 0 until scenes.length()) {
-                val sc = scenes.getString(i)
-                val active = (sc == pgm)
-                inner.addView(makePillButton(sc, if (active) "#FF1E2D" else "#1E293B", Color.WHITE, "#475569").apply {
-                    setOnClickListener {
-                        transport.sendObsCommand(if (studio) "set_preview_scene" else "set_program_scene", sc)
-                    }
-                })
-                inner.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
-            }
-            if (studio) {
-                inner.addView(makePillButton("CUT", "#D97706", Color.WHITE, null).apply {
-                    setOnClickListener { transport.sendObsCommand("transition") }
-                })
-            }
-            row.addView(inner)
-            directorContent.addView(row)
-            directorContent.addView(Space(this), LinearLayout.LayoutParams(1, dp(10)))
+    override fun onSensorChanged(event: SensorEvent?) {
+        if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
+        val ax = event.values[0]
+        val ay = event.values[1]
+        @Suppress("DEPRECATION")
+        val rot = windowManager.defaultDisplay.rotation
+        val deg = when (rot) {
+            Surface.ROTATION_90 -> Math.toDegrees(atan2(ax.toDouble(), ay.toDouble())).toFloat()
+            Surface.ROTATION_270 -> Math.toDegrees(atan2(-ax.toDouble(), -ay.toDouble())).toFloat()
+            else -> Math.toDegrees(atan2(-ay.toDouble(), ax.toDouble())).toFloat()
         }
-
-        val cams = roster.optJSONArray("cameras") ?: return
-        for (i in 0 until cams.length()) {
-            val c = cams.getJSONObject(i)
-            val devId = c.optString("deviceId")
-            val name = c.optString("name")
-            val tally = c.optString("tally", "standby")
-            val stroke = when (tally) {
-                "program" -> "#FF1E2D"
-                "preview" -> "#00E676"
-                else -> "#334155"
-            }
-
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                background = pillBg("#1A202C", stroke, 12f)
-                setPadding(dp(10), dp(10), dp(10), dp(10))
-            }
-            val head = TextView(this).apply {
-                text = "#${c.optInt("camId")} $name  [${tally.uppercase()}]"
-                setTextColor(Color.WHITE)
-                typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
-                textSize = 13f
-            }
-            card.addView(head)
-            card.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
-
-            val cueRow = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
-            listOf("ZOOM IN", "WIDER", "HOLD", "FOCUS").forEach { cue ->
-                cueRow.addView(makePillButton(cue, "#263142", Color.WHITE, "#475569", mono = true).apply {
-                    textSize = 10f
-                    setPadding(dp(8), dp(5), dp(8), dp(5))
-                    setOnClickListener { transport.sendDirectorCue(devId, cue) }
-                })
-                cueRow.addView(Space(this), LinearLayout.LayoutParams(dp(4), 1))
-            }
-            card.addView(cueRow)
-            directorContent.addView(card)
-            directorContent.addView(Space(this), LinearLayout.LayoutParams(1, dp(8)))
-        }
+        gridView.tiltDegrees = deg
     }
+
+    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
@@ -961,9 +987,15 @@ class MainActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        accelSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         if (surfaceReady && hasPermissions() && surfaceView.holder.surface.isValid) {
             cameraEngine.start(surfaceView.holder.surface)
         }
+    }
+
+    override fun onPause() {
+        super.onPause()
+        sensorManager?.unregisterListener(this)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -998,6 +1030,7 @@ class MainActivity : AppCompatActivity() {
 
     override fun onDestroy() {
         super.onDestroy()
+        sensorManager?.unregisterListener(this)
         cameraEngine.stop()
         intercom.stop()
         transport.stop()

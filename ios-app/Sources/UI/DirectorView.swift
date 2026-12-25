@@ -21,15 +21,28 @@ struct DirectorView: View {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack {
                                 ForEach(roster.scenes, id: \.self) { scene in
-                                    Button(scene) {
-                                        transport.sendControlJson([
-                                            "type": "obs_cmd",
-                                            "action": roster.studioMode ? "set_preview_scene" : "set_program_scene",
-                                            "scene": scene,
-                                            "pin": "1234"
-                                        ])
-                                    }
-                                    .buttonStyle(.bordered)
+                                    Text(scene)
+                                        .font(.caption.bold())
+                                        .padding(.horizontal, 10)
+                                        .padding(.vertical, 6)
+                                        .background(Color.secondary.opacity(0.2))
+                                        .clipShape(RoundedRectangle(cornerRadius: 8))
+                                        .onTapGesture(count: 2) {
+                                            transport.sendControlJson([
+                                                "type": "obs_cmd",
+                                                "action": "set_program_scene",
+                                                "scene": scene,
+                                                "pin": "1234"
+                                            ])
+                                        }
+                                        .onTapGesture(count: 1) {
+                                            transport.sendControlJson([
+                                                "type": "obs_cmd",
+                                                "action": "set_preview_scene",
+                                                "scene": scene,
+                                                "pin": "1234"
+                                            ])
+                                        }
                                 }
                             }
                         }
