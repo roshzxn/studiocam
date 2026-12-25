@@ -9,47 +9,41 @@ struct StudioCamApp: App {
 
     var body: some Scene {
         WindowGroup {
-            TabView {
-                CameraView()
-                    .tabItem {
-                        Label("Camera", systemImage: "video.fill")
-                    }
-                DirectorView()
-                    .tabItem {
-                        Label("Director", systemImage: "rectangle.grid.2x2.fill")
-                    }
-            }
-            .environmentObject(transport)
-            .environmentObject(camera)
-            .environmentObject(intercom)
-            .preferredColorScheme(.dark)
-            .onAppear {
-                UIApplication.shared.isIdleTimerDisabled = true
-                intercom.configureAudioSessionOnce(mode: .ifbOneWay)
-                camera.start { nalData, isKeyframe, isHevc, ptsUs in
-                    transport.sendVideoNAL(nalData, isKeyframe: isKeyframe, isHevc: isHevc, ptsUs: ptsUs)
-                } onFaceDetected: { rect, conf in
-                    transport.sendFaceMeta(rect: rect, confidence: conf)
-                }
-                transport.onControlMessage = { jsonData in
-                    handleControlJson(jsonData)
-                }
-                transport.onIntercomOpus = { opusPacket in
-                    intercom.receiveOpusPacket(opusPacket)
-                }
-                intercom.onTransmitOpus = { opusData, targetCamId in
-                    transport.sendIntercomOpus(opusData, targetCamId: targetCamId, isDirector: false)
-                }
-                intercom.onHeadsetChanged = { connected in
-                    transport.sendTelemetry(headsetConnected: connected, mode: intercom.mode)
-                }
-                transport.startServersAndConnect(deviceName: UIDevice.current.name)
-            }
-            .onChange(of: scenePhase) { newPhase in
-                if newPhase == .active {
+            CameraView()
+                .environmentObject(transport)
+                .environmentObject(camera)
+                .environmentObject(intercom)
+                .preferredColorScheme(.dark)
+                .onAppear {
                     UIApplication.shared.isIdleTimerDisabled = true
+                    intercom.configureAudioSessionOnce(mode: .ifbOneWay)
+                    camera.start { nalData, isKeyframe, isHevc, ptsUs in
+                        transport.sendVideoNAL(nalData, isKeyframe: isKeyframe, isHevc: isHevc, ptsUs: ptsUs)
+                    } onFaceDetected: { rect, conf in
+                        transport.sendFaceMeta(rect: rect, confidence: conf)
+                    }
+                    transport.onMediaClientConnected = {
+                        camera.requestSyncFrame()
+                    }
+                    transport.onControlMessage = { jsonData in
+                        handleControlJson(jsonData)
+                    }
+                    transport.onIntercomPacket = { packet in
+                        intercom.receiveIntercomPacket(packet)
+                    }
+                    intercom.onTransmitPcm = { pcmData, targetCamId in
+                        transport.sendIntercomPcm(pcmData, targetCamId: targetCamId, isDirector: false)
+                    }
+                    intercom.onHeadsetChanged = { connected in
+                        transport.sendTelemetry(headsetConnected: connected, mode: intercom.mode, videoPaused: camera.videoPaused)
+                    }
+                    transport.startServersAndConnect(deviceName: UIDevice.current.name)
                 }
-            }
+                .onChange(of: scenePhase) { newPhase in
+                    if newPhase == .active {
+                        UIApplication.shared.isIdleTimerDisabled = true
+                    }
+                }
         }
     }
 

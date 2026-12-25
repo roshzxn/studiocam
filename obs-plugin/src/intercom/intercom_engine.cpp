@@ -327,7 +327,7 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
         QHostAddress addr(QString::fromStdString(cam.peer_ip));
         if (addr.isNull()) continue;
 
-        if (cam.os == "android" && !android_pkts.empty()) {
+        if (!android_pkts.empty()) {
             for (const auto& ap : android_pkts) {
                 udp_->writeDatagram(reinterpret_cast<const char*>(ap.data()),
                                     static_cast<qint64>(ap.size()),

@@ -1,9 +1,10 @@
 import Foundation
 import Network
 import UIKit
+import Darwin
 
 final class StudioCamTransport: ObservableObject {
-    @Published var hubHost: String = UserDefaults.standard.string(forKey: "hubHost") ?? "192.168.1.10"
+    @Published var hubHost: String = UserDefaults.standard.string(forKey: "hubHost") ?? "192.168.1.98"
     @Published var isControlConnected = false
     @Published var isMediaConnected = false
     @Published var tallyState: TallyState = .standby
@@ -14,13 +15,16 @@ final class StudioCamTransport: ObservableObject {
     @Published var roster: RosterSyncPayload?
 
     var onControlMessage: ((Data) -> Void)?
-    var onIntercomOpus: ((Data) -> Void)?
+    var onIntercomPacket: ((Data) -> Void)?
+    var onMediaClientConnected: (() -> Void)?
 
     private var mediaListener: NWListener?
     private var mediaConn: NWConnection?
     private var controlConn: NWConnection?
     private var intercomUdp: NWConnection?
     private var intercomUdpListener: NWListener?
+    private var discoveryFd: Int32 = -1
+    private var discoveryActive = false
     private var seq: UInt32 = 0
     private var deviceId: String = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
     private var deviceName: String = UIDevice.current.name
@@ -31,6 +35,7 @@ final class StudioCamTransport: ObservableObject {
         self.deviceName = deviceName
         startMediaTcpListener(port: 47470)
         startIntercomUdpListener(port: 47472)
+        startDiscoveryListener()
         connectControl(host: hubHost, port: 47471)
     }
 
@@ -41,7 +46,85 @@ final class StudioCamTransport: ObservableObject {
         connectControl(host: host, port: 47471)
     }
 
-    // Listen on TCP 47470 so OBS plugin connects over either Wi-Fi or usbmuxd USB!
+    func discoverHub() {
+        DispatchQueue.global(qos: .utility).async {
+            let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            guard fd >= 0 else { return }
+            defer { Darwin.close(fd) }
+            var yes: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+            var addr = sockaddr_in()
+            addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            addr.sin_family = sa_family_t(AF_INET)
+            addr.sin_port = UInt16(47473).bigEndian
+            addr.sin_addr.s_addr = INADDR_BROADCAST
+            let probe = Array("STUDIOCAM_DISCOVER".utf8)
+            withUnsafePointer(to: &addr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    _ = Darwin.sendto(fd, probe, probe.count, 0, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+        }
+    }
+
+    private func startDiscoveryListener() {
+        guard !discoveryActive else { return }
+        discoveryActive = true
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            guard let self = self else { return }
+            let fd = Darwin.socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP)
+            guard fd >= 0 else { return }
+            self.discoveryFd = fd
+            var yes: Int32 = 1
+            setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &yes, socklen_t(MemoryLayout<Int32>.size))
+            setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &yes, socklen_t(MemoryLayout<Int32>.size))
+
+            var bindAddr = sockaddr_in()
+            bindAddr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+            bindAddr.sin_family = sa_family_t(AF_INET)
+            bindAddr.sin_port = UInt16(47473).bigEndian
+            bindAddr.sin_addr.s_addr = INADDR_ANY.bigEndian
+
+            let bound = withUnsafePointer(to: &bindAddr) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                    Darwin.bind(fd, sa, socklen_t(MemoryLayout<sockaddr_in>.size))
+                }
+            }
+            guard bound == 0 else {
+                Darwin.close(fd)
+                return
+            }
+
+            self.discoverHub()
+            var buf = [UInt8](repeating: 0, count: 1024)
+            var sender = sockaddr_in()
+            while self.discoveryActive {
+                var slen = socklen_t(MemoryLayout<sockaddr_in>.size)
+                let n = withUnsafeMutablePointer(to: &sender) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { sa in
+                        Darwin.recvfrom(fd, &buf, buf.count, 0, sa, &slen)
+                    }
+                }
+                if n <= 0 { break }
+                let data = Data(buf[0..<n])
+                if let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                   (obj["type"] as? String) == "hub_beacon" {
+                    let ipCStr = inet_ntoa(sender.sin_addr)
+                    if let ipCStr = ipCStr {
+                        let ip = String(cString: ipCStr)
+                        if !ip.hasPrefix("127.") {
+                            DispatchQueue.main.async {
+                                if !self.isControlConnected && ip != self.hubHost {
+                                    self.updateHubHost(ip)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func startMediaTcpListener(port: UInt16) {
         do {
             let params = NWParameters.tcp
@@ -53,6 +136,9 @@ final class StudioCamTransport: ObservableObject {
                 conn.stateUpdateHandler = { state in
                     DispatchQueue.main.async {
                         self?.isMediaConnected = (state == .ready)
+                        if state == .ready {
+                            self?.onMediaClientConnected?()
+                        }
                     }
                 }
                 conn.start(queue: self?.sendQueue ?? .global())
@@ -76,7 +162,7 @@ final class StudioCamTransport: ObservableObject {
             }
             conn.receive(minimumIncompleteLength: Int(payloadLen), maximumLength: Int(payloadLen)) { payload, _, _, err2 in
                 if let payload = payload, err2 == nil, type == 3 {
-                    self.onIntercomOpus?(payload)
+                    self.onIntercomPacket?(payload)
                 }
                 self.readMediaIncoming(conn)
             }
@@ -102,7 +188,7 @@ final class StudioCamTransport: ObservableObject {
     private func readUdpLoop(_ conn: NWConnection) {
         conn.receiveMessage { [weak self] data, _, _, err in
             if let data = data, !data.isEmpty, err == nil {
-                self?.onIntercomOpus?(data)
+                self?.onIntercomPacket?(data)
             }
             if err == nil {
                 self?.readUdpLoop(conn)
@@ -180,14 +266,15 @@ final class StudioCamTransport: ObservableObject {
         ])
     }
 
-    func sendTelemetry(headsetConnected: Bool, mode: IntercomMode) {
+    func sendTelemetry(headsetConnected: Bool, mode: IntercomMode, videoPaused: Bool = false) {
         UIDevice.current.isBatteryMonitoringEnabled = true
         let pct = Int(max(0, UIDevice.current.batteryLevel * 100))
         sendControlJson([
             "type": "telemetry",
             "batteryPct": pct,
             "headsetConnected": headsetConnected,
-            "intercomMode": mode.rawValue
+            "intercomMode": mode.rawValue,
+            "videoPaused": videoPaused
         ])
     }
 
@@ -221,7 +308,7 @@ final class StudioCamTransport: ObservableObject {
         guard let conn = mediaConn, conn.state == .ready else { return }
         var flags: UInt8 = isHevc ? 0x02 : 0x01
         if isKeyframe { flags |= 0x10 }
-        let frame = packMediaFrame(type: 1, flags: flags, ptsUs: ptsUs, payload: payload)
+        let frame = Self.packMediaFrameBytes(type: 1, flags: flags, ptsUs: ptsUs, payload: payload)
         conn.send(content: frame, completion: .contentProcessed { _ in })
     }
 
@@ -233,27 +320,32 @@ final class StudioCamTransport: ObservableObject {
             payload.append(Data(bytes: &be, count: 4))
         }
         let pts = UInt64(CACurrentMediaTime() * 1_000_000)
-        conn.send(content: packMediaFrame(type: 4, flags: 0, ptsUs: pts, payload: payload), completion: .contentProcessed { _ in })
+        conn.send(content: Self.packMediaFrameBytes(type: 4, flags: 0, ptsUs: pts, payload: payload), completion: .contentProcessed { _ in })
     }
 
-    func sendIntercomOpus(_ opus: Data, targetCamId: UInt32, isDirector: Bool) {
+    func sendIntercomPcm(_ pcm: Data, targetCamId: UInt32, isDirector: Bool) {
         seq &+= 1
-        var pkt = Data(capacity: 18 + opus.count)
-        pkt.append(contentsOf: [0x53, 0x49, 2, isDirector ? 0x03 : 0x01])
-        var src: UInt32 = 1
-        var srcBE = src.bigEndian
+        let pkt = Self.packIntercomPcmPacket(pcm: pcm, srcCamId: 1, targetCamId: targetCamId, seq: seq, isDirector: isDirector)
+        intercomUdp?.send(content: pkt, completion: .contentProcessed { _ in })
+    }
+
+    static func packIntercomPcmPacket(pcm: Data, srcCamId: UInt32, targetCamId: UInt32, seq: UInt32, isDirector: Bool) -> Data {
+        var pkt = Data(capacity: 18 + pcm.count)
+        let flags: UInt8 = (isDirector ? 0x03 : 0x01) | 0x08
+        pkt.append(contentsOf: [0x53, 0x49, 2, flags])
+        var srcBE = srcCamId.bigEndian
         var tgtBE = targetCamId.bigEndian
         var seqBE = seq.bigEndian
-        var lenBE = UInt16(opus.count).bigEndian
+        var lenBE = UInt16(pcm.count).bigEndian
         pkt.append(Data(bytes: &srcBE, count: 4))
         pkt.append(Data(bytes: &tgtBE, count: 4))
         pkt.append(Data(bytes: &seqBE, count: 4))
         pkt.append(Data(bytes: &lenBE, count: 2))
-        pkt.append(opus)
-        intercomUdp?.send(content: pkt, completion: .contentProcessed { _ in })
+        pkt.append(pcm)
+        return pkt
     }
 
-    private func packMediaFrame(type: UInt8, flags: UInt8, ptsUs: UInt64, payload: Data) -> Data {
+    static func packMediaFrameBytes(type: UInt8, flags: UInt8, ptsUs: UInt64, payload: Data) -> Data {
         var hdr = Data(capacity: 16 + payload.count)
         hdr.append(contentsOf: [0x53, 0x43, type, flags])
         var ptsBE = ptsUs.bigEndian

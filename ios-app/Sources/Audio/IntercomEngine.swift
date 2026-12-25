@@ -8,11 +8,14 @@ final class IntercomEngine: ObservableObject {
     @Published var isPttActive: Bool = false
     @Published var isReceivingVoice: Bool = false
 
-    var onTransmitOpus: ((Data, UInt32) -> Void)?
+    var onTransmitPcm: ((Data, UInt32) -> Void)?
     var onHeadsetChanged: ((Bool) -> Void)?
 
     private let audioEngine = AVAudioEngine()
     private let playerNode = AVAudioPlayerNode()
+    private let playFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false)!
+    private var tapInstalled = false
+    private var pttTargetCamId: UInt32 = 0
 
     init() {
         NotificationCenter.default.addObserver(
@@ -44,13 +47,14 @@ final class IntercomEngine: ObservableObject {
     private func setupPlaybackGraph() {
         if !audioEngine.attachedNodes.contains(playerNode) {
             audioEngine.attach(playerNode)
-            let fmt = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, channels: 1, interleaved: false)!
-            audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: fmt)
+            audioEngine.connect(playerNode, to: audioEngine.mainMixerNode, format: playFormat)
         }
         if !audioEngine.isRunning {
             try? audioEngine.start()
         }
-        playerNode.play()
+        if !playerNode.isPlaying {
+            playerNode.play()
+        }
     }
 
     @objc private func handleRouteChange() {
@@ -73,23 +77,80 @@ final class IntercomEngine: ObservableObject {
     }
 
     func setPttPressed(_ pressed: Bool, targetCamId: UInt32 = 0) {
+        self.pttTargetCamId = targetCamId
         if pressed && mode != .walkieTwoWay {
             configureAudioSessionOnce(mode: .walkieTwoWay)
         }
         DispatchQueue.main.async { self.isPttActive = pressed }
-        // Note: SwiftOpus encode loop attaches inputNode tap when pressed == true and invokes onTransmitOpus
-        _ = targetCamId
+
+        if pressed && !tapInstalled {
+            let input = audioEngine.inputNode
+            let hwFmt = input.outputFormat(forBus: 0)
+            let converter = AVAudioConverter(from: hwFmt, to: playFormat)
+            input.installTap(onBus: 0, bufferSize: 960, format: hwFmt) { [weak self] buf, _ in
+                guard let self = self, self.isPttActive else { return }
+                let targetFrames = AVAudioFrameCount(max(1, Int(Double(buf.frameLength) * (48000.0 / max(8000.0, hwFmt.sampleRate)))))
+                guard let outBuf = AVAudioPCMBuffer(pcmFormat: self.playFormat, frameCapacity: targetFrames) else { return }
+                if let conv = converter {
+                    var err: NSError?
+                    var fed = false
+                    conv.convert(to: outBuf, error: &err) { _, status in
+                        if fed {
+                            status.pointee = .noDataNow
+                            return nil
+                        }
+                        fed = true
+                        status.pointee = .haveData
+                        return buf
+                    }
+                } else if let src = buf.floatChannelData?[0], let dst = outBuf.floatChannelData?[0] {
+                    let count = Int(min(buf.frameLength, outBuf.frameCapacity))
+                    memcpy(dst, src, count * MemoryLayout<Float>.size)
+                    outBuf.frameLength = AVAudioFrameCount(count)
+                }
+                guard let floats = outBuf.floatChannelData?[0], outBuf.frameLength > 0 else { return }
+                var pcm = Data(capacity: Int(outBuf.frameLength) * 2)
+                for i in 0..<Int(outBuf.frameLength) {
+                    let clamped = max(-1.0, min(1.0, floats[i]))
+                    var s16 = Int16(clamped * 32767.0).littleEndian
+                    withUnsafeBytes(of: &s16) { pcm.append(contentsOf: $0) }
+                }
+                self.onTransmitPcm?(pcm, self.pttTargetCamId)
+            }
+            tapInstalled = true
+            if !audioEngine.isRunning { try? audioEngine.start() }
+        } else if !pressed && tapInstalled {
+            audioEngine.inputNode.removeTap(onBus: 0)
+            tapInstalled = false
+        }
     }
 
-    func receiveOpusPacket(_ packet: Data) {
-        // Strict Headset-Only Safety Gate: never play Director audio out of loudspeaker unless explicitly overridden!
+    func receiveIntercomPacket(_ packet: Data) {
+        // Strict Headset-Only Safety Gate: never play Director audio out of loudspeaker unless explicitly overridden
         guard headsetConnected || allowSpeakerOverride else {
             DispatchQueue.main.async { self.isReceivingVoice = true }
             return
         }
         guard packet.count > 18 else { return }
+        let flags = packet[3]
+        guard (flags & 0x08) != 0 else { return } // 48 kHz mono Int16 PCM payload
+
+        let pcmData = packet.subdata(in: 18..<packet.count)
+        let sampleCount = pcmData.count / 2
+        guard sampleCount > 0,
+              let buf = AVAudioPCMBuffer(pcmFormat: playFormat, frameCapacity: AVAudioFrameCount(sampleCount)),
+              let dst = buf.floatChannelData?[0] else { return }
+
+        buf.frameLength = AVAudioFrameCount(sampleCount)
+        pcmData.withUnsafeBytes { raw in
+            let shorts = raw.bindMemory(to: Int16.self)
+            for i in 0..<sampleCount {
+                dst[i] = Float(Int16(littleEndian: shorts[i])) / 32768.0
+            }
+        }
+        setupPlaybackGraph()
+        playerNode.scheduleBuffer(buf)
         DispatchQueue.main.async { self.isReceivingVoice = true }
-        // Decode Opus payload (bytes 18..) into PCM Float32 buffer and schedule on playerNode
     }
 
     func triggerCueHaptic() {

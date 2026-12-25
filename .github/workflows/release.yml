@@ -37,10 +37,19 @@ jobs:
       - uses: actions/checkout@v4
       - name: Install XcodeGen
         run: brew install xcodegen
-      - name: Generate Xcode Project & Build Unsigned IPA
+      - name: Generate Xcode Project, Test & Build Unsigned IPA
         working-directory: ios-app
         run: |
           xcodegen generate
+          SIM_ID=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
+          xcodebuild \
+            -project StudioCam.xcodeproj \
+            -scheme StudioCam \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$SIM_ID" \
+            CODE_SIGNING_ALLOWED=NO \
+            test
           xcodebuild \
             -project StudioCam.xcodeproj \
             -scheme StudioCam \

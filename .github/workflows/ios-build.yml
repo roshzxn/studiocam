@@ -17,17 +17,19 @@ jobs:
       - name: Generate Xcode Project
         working-directory: ios-app
         run: xcodegen generate
-      - name: Simulator Compile Check (No-Sign Verify)
+      - name: Run iOS Unit Tests (Simulator)
         working-directory: ios-app
         run: |
+          SIM_ID=$(xcrun simctl list devices available | grep -m1 "iPhone" | sed -E 's/.*\(([A-F0-9-]+)\).*/\1/')
+          echo "Testing on iOS Simulator: $SIM_ID"
           xcodebuild \
             -project StudioCam.xcodeproj \
             -scheme StudioCam \
             -configuration Debug \
             -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
+            -destination "id=$SIM_ID" \
             CODE_SIGNING_ALLOWED=NO \
-            build
+            test
       - name: Build StudioCam (Unsigned iOS App)
         working-directory: ios-app
         run: |
