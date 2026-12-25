@@ -5,7 +5,6 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
 import android.view.View
-import kotlin.math.abs
 
 class ViewfinderGridView(context: Context) : View(context) {
 
@@ -20,18 +19,6 @@ class ViewfinderGridView(context: Context) : View(context) {
         set(value) {
             field = value
             invalidate()
-        }
-
-    var showHorizonLevel: Boolean = true
-        set(value) {
-            field = value
-            invalidate()
-        }
-
-    var tiltDegrees: Float = 0f
-        set(value) {
-            field = value
-            if (showHorizonLevel) invalidate()
         }
 
     private val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -49,12 +36,6 @@ class ViewfinderGridView(context: Context) : View(context) {
         color = Color.argb(170, 255, 214, 10)
         strokeWidth = 2f
         style = Paint.Style.STROKE
-    }
-
-    private val levelPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        strokeWidth = 3f
-        style = Paint.Style.STROKE
-        strokeCap = Paint.Cap.ROUND
     }
 
     private fun dp(v: Float): Float = v * resources.displayMetrics.density
@@ -96,31 +77,12 @@ class ViewfinderGridView(context: Context) : View(context) {
             GuideMode.NONE -> Unit
         }
 
-        val cx = w / 2f
-        val cy = h / 2f
         if (guideMode != GuideMode.NONE) {
+            val cx = w / 2f
+            val cy = h / 2f
             val arm = dp(8f)
             canvas.drawLine(cx - arm, cy, cx + arm, cy, centerPaint)
             canvas.drawLine(cx, cy - arm, cx, cy + arm, centerPaint)
-        }
-
-        if (showHorizonLevel) {
-            val clamped = tiltDegrees.coerceIn(-35f, 35f)
-            val isLevel = abs(clamped) <= 1.2f
-            levelPaint.color = if (isLevel) Color.parseColor("#10B981") else Color.argb(210, 250, 204, 21)
-
-            // Reference wing ticks
-            val gap = dp(28f)
-            val wing = dp(12f)
-            canvas.drawLine(cx - gap - wing, cy, cx - gap, cy, gridPaint)
-            canvas.drawLine(cx + gap, cy, cx + gap + wing, cy, gridPaint)
-
-            // Live horizon bar rotated by sensor tilt
-            canvas.save()
-            canvas.rotate(-clamped, cx, cy)
-            val barHalf = dp(22f)
-            canvas.drawLine(cx - barHalf, cy, cx + barHalf, cy, levelPaint)
-            canvas.restore()
         }
     }
 }

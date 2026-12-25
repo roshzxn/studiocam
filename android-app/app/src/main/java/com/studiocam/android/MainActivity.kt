@@ -9,10 +9,6 @@ import android.content.res.ColorStateList
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
 import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
@@ -37,14 +33,11 @@ import com.studiocam.android.ui.StudioCamLogoView
 import com.studiocam.android.ui.TallyFrameView
 import com.studiocam.android.ui.ViewfinderGridView
 import org.json.JSONObject
-import kotlin.math.atan2
 
-class MainActivity : AppCompatActivity(), SensorEventListener {
+class MainActivity : AppCompatActivity() {
     private lateinit var transport: StudioCamTransport
     private lateinit var cameraEngine: Camera2Engine
     private lateinit var intercom: IntercomManager
-    private var sensorManager: SensorManager? = null
-    private var accelSensor: Sensor? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
 
@@ -152,8 +145,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         transport = StudioCamTransport(devId)
         cameraEngine = Camera2Engine(this)
         intercom = IntercomManager(this)
-        sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-        accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(Color.BLACK)
@@ -174,7 +165,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         gridView = ViewfinderGridView(this).apply {
             guideMode = ViewfinderGridView.GuideMode.THIRDS
-            showHorizonLevel = true
             visibility = View.VISIBLE
         }
         vfWrap.addView(gridView, FrameLayout.LayoutParams(-1, -1))
@@ -538,7 +528,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         val next = modes[(gridView.guideMode.ordinal + 1) % modes.size]
         gridView.guideMode = next
         gridCycleBtn.text = "⊞ ${next.label}"
-        gridView.visibility = if (next == ViewfinderGridView.GuideMode.NONE && !gridView.showHorizonLevel) View.GONE else View.VISIBLE
+        gridView.visibility = if (next == ViewfinderGridView.GuideMode.NONE) View.GONE else View.VISIBLE
     }
 
     private fun setCleanMonitorMode(clean: Boolean) {
@@ -769,18 +759,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         box.addView(autoBtn)
         box.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
 
-        box.addView(makeSectionTitle("GUIDES & HUB"))
-        val levelToggle = CheckBox(this).apply {
-            text = "Horizon Level Gauge"
-            setTextColor(Color.WHITE)
-            isChecked = true
-            setOnCheckedChangeListener { _, checked ->
-                gridView.showHorizonLevel = checked
-                gridView.visibility = if (gridView.guideMode == ViewfinderGridView.GuideMode.NONE && !checked) View.GONE else View.VISIBLE
-            }
-        }
-        box.addView(levelToggle)
-
+        box.addView(makeSectionTitle("AUDIO & HUB"))
         val camMicToggle = CheckBox(this).apply {
             text = "Capture Phone Mic PCM (Bypassed in OBS Mixer)"
             setTextColor(Color.parseColor("#94A3B8"))
@@ -1068,22 +1047,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
     }
 
-    override fun onSensorChanged(event: SensorEvent?) {
-        if (event?.sensor?.type != Sensor.TYPE_ACCELEROMETER) return
-        val ax = event.values[0]
-        val ay = event.values[1]
-        @Suppress("DEPRECATION")
-        val rot = windowManager.defaultDisplay.rotation
-        val deg = when (rot) {
-            Surface.ROTATION_90 -> Math.toDegrees(atan2(ax.toDouble(), ay.toDouble())).toFloat()
-            Surface.ROTATION_270 -> Math.toDegrees(atan2(-ax.toDouble(), -ay.toDouble())).toFloat()
-            else -> Math.toDegrees(atan2(-ay.toDouble(), ax.toDouble())).toFloat()
-        }
-        gridView.tiltDegrees = deg
-    }
-
-    override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
-
     override fun onKeyDown(keyCode: Int, event: KeyEvent?): Boolean {
         if (keyCode == KeyEvent.KEYCODE_VOLUME_DOWN) {
             if (event?.repeatCount == 0) intercom.setPttActive(true)
@@ -1104,7 +1067,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         super.onResume()
         hideSystemBars()
         acquireKeepAwakeLocks()
-        accelSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         if (surfaceReady && hasPermissions() && surfaceView.holder.surface.isValid && !cameraEngine.videoPaused) {
             cameraEngine.start(surfaceView.holder.surface)
         }
@@ -1116,11 +1078,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             hideSystemBars()
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
-    }
-
-    override fun onPause() {
-        super.onPause()
-        sensorManager?.unregisterListener(this)
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grantResults: IntArray) {
@@ -1177,7 +1134,6 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
     override fun onDestroy() {
         super.onDestroy()
-        sensorManager?.unregisterListener(this)
         releaseKeepAwakeLocks()
         cameraEngine.stop()
         intercom.stop()

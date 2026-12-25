@@ -1,0 +1,59 @@
+name: Release StudioCam
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-android-release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Build Android Release APK
+        working-directory: android-app
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../StudioCam-android.apk
+
+      - name: Upload Android APK to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: StudioCam-android.apk
+
+  build-ios-release:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode Project & Build Unsigned IPA
+        working-directory: ios-app
+        run: |
+          xcodegen generate
+          xcodebuild \
+            -project StudioCam.xcodeproj \
+            -scheme StudioCam \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+          mkdir -p build/Release-iphoneos/Payload
+          cp -R build/Release-iphoneos/StudioCam.app build/Release-iphoneos/Payload/
+          (cd build/Release-iphoneos && zip -qry ../../../StudioCam-iOS-unsigned.ipa Payload)
+
+      - name: Upload iOS IPA to Release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: StudioCam-iOS-unsigned.ipa
