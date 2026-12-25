@@ -171,7 +171,7 @@ final class StudioCamTransport: ObservableObject {
             "name": deviceName,
             "os": "ios",
             "transport": "wifi_or_usb",
-            "lenses": ["ultra_wide", "wide", "telephoto", "front"],
+            "lenses": ["ultra_wide", "wide", "telephoto"],
             "codecs": ["h264", "hevc"],
             "batteryPct": pct,
             "thermal": "nominal",

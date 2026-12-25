@@ -54,12 +54,11 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
     private func configureDeviceInput(for lens: CameraLensKind) {
         for input in session.inputs { session.removeInput(input) }
         let devType: AVCaptureDevice.DeviceType
-        let pos: AVCaptureDevice.Position
+        let pos: AVCaptureDevice.Position = .back
         switch lens {
-        case .ultraWide: devType = .builtInUltraWideCamera; pos = .back
-        case .wide:      devType = .builtInWideAngleCamera; pos = .back
-        case .telephoto: devType = .builtInTelephotoCamera; pos = .back
-        case .front:     devType = .builtInWideAngleCamera; pos = .front
+        case .ultraWide: devType = .builtInUltraWideCamera
+        case .wide:      devType = .builtInWideAngleCamera
+        case .telephoto: devType = .builtInTelephotoCamera
         }
         guard let dev = AVCaptureDevice.default(devType, for: .video, position: pos)
                 ?? AVCaptureDevice.default(for: .video) else { return }

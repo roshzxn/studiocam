@@ -15,7 +15,6 @@ enum CameraLensKind: String, Codable, CaseIterable, Identifiable {
     case ultraWide = "ultra_wide"
     case wide = "wide"
     case telephoto = "telephoto"
-    case front = "front"
 
     var id: String { rawValue }
     var displayLabel: String {
@@ -23,7 +22,6 @@ enum CameraLensKind: String, Codable, CaseIterable, Identifiable {
         case .ultraWide: return "0.5x"
         case .wide: return "1x"
         case .telephoto: return "2x+"
-        case .front: return "Front"
         }
     }
 }

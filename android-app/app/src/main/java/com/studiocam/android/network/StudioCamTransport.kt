@@ -345,7 +345,7 @@ class StudioCamTransport(
             put("name", deviceName)
             put("os", "android")
             put("transport", "wifi_or_usb")
-            put("lenses", JSONArray(listOf("ultra_wide", "wide", "telephoto", "front")))
+            put("lenses", JSONArray(listOf("ultra_wide", "wide", "telephoto")))
             put("codecs", JSONArray(listOf("h264", "hevc")))
             put("batteryPct", 95)
             put("thermal", "nominal")

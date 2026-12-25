@@ -53,14 +53,20 @@ class MainActivity : AppCompatActivity() {
     private lateinit var micVuBar: ProgressBar
     private lateinit var zoomBadge: TextView
     private lateinit var headsetPill: TextView
+    private lateinit var lensesToggleBtn: TextView
+    private lateinit var toolsToggleBtn: TextView
     private lateinit var scenesBtn: TextView
     private lateinit var cleanBtn: TextView
     private lateinit var dimBtn: TextView
     private lateinit var proBtn: TextView
 
+    private lateinit var leftRailView: LinearLayout
+    private lateinit var rightRailView: LinearLayout
     private lateinit var torchBtn: TextView
     private lateinit var gridCycleBtn: TextView
     private lateinit var pauseBtn: TextView
+    private lateinit var copyQuickBtn: TextView
+    private lateinit var pttBtn: TextView
     private lateinit var lockBtn: TextView
     private lateinit var pausedOverlay: FrameLayout
 
@@ -85,6 +91,17 @@ class MainActivity : AppCompatActivity() {
     private var isDimmed = false
     private var isCleanMode = false
     private var showSceneBar = true
+    private var showLensRail = true
+    private var showActionRail = true
+    private var showStatsChip = true
+    private var showIfbChip = true
+    private var showTorchBtn = true
+    private var showGridBtn = true
+    private var showLockBtn = true
+    private var showPauseBtn = true
+    private var showCopyBtn = true
+    private var showPttGroup = true
+    private var hasScenesLoaded = false
     private var fillViewfinder = true
     private lateinit var rootFrame: FrameLayout
 
@@ -141,6 +158,17 @@ class MainActivity : AppCompatActivity() {
         val prefs = getSharedPreferences("studiocam", Context.MODE_PRIVATE)
         currentHubHost = prefs.getString("hub_host", "192.168.1.98") ?: "192.168.1.98"
         fillViewfinder = prefs.getBoolean("fill_viewfinder", true)
+        showLensRail = prefs.getBoolean("hud_lens_rail", true)
+        showActionRail = prefs.getBoolean("hud_action_rail", true)
+        showSceneBar = prefs.getBoolean("hud_scene_bar", true)
+        showStatsChip = prefs.getBoolean("hud_stats", true)
+        showIfbChip = prefs.getBoolean("hud_ifb", true)
+        showTorchBtn = prefs.getBoolean("hud_torch", true)
+        showGridBtn = prefs.getBoolean("hud_grid", true)
+        showLockBtn = prefs.getBoolean("hud_lock", true)
+        showPauseBtn = prefs.getBoolean("hud_pause", true)
+        showCopyBtn = prefs.getBoolean("hud_copy", true)
+        showPttGroup = prefs.getBoolean("hud_ptt", true)
 
         val devId = Settings.Secure.getString(contentResolver, Settings.Secure.ANDROID_ID) ?: "android-cam"
         transport = StudioCamTransport(devId)
@@ -218,11 +246,25 @@ class MainActivity : AppCompatActivity() {
                 refreshHeadsetBadge(intercom.headsetConnected)
             }
         }
+        lensesToggleBtn = makePillButton("LENS", "#CC0E1B2E", Color.parseColor("#38BDF8"), "#38BDF8", padH = 9, padV = 6).apply {
+            setOnClickListener {
+                showLensRail = !showLensRail
+                saveHudPref("hud_lens_rail", showLensRail)
+                applyHudVisibility()
+            }
+        }
+        toolsToggleBtn = makePillButton("TOOLS", "#CC0E1B2E", Color.parseColor("#38BDF8"), "#38BDF8", padH = 9, padV = 6).apply {
+            setOnClickListener {
+                showActionRail = !showActionRail
+                saveHudPref("hud_action_rail", showActionRail)
+                applyHudVisibility()
+            }
+        }
         scenesBtn = makePillButton("SCENES", "#CC0E1B2E", Color.parseColor("#38BDF8"), "#38BDF8", padH = 9, padV = 6).apply {
             setOnClickListener {
                 showSceneBar = !showSceneBar
-                sceneDock.visibility = if (showSceneBar && customSceneRow.childCount > 0) View.VISIBLE else View.GONE
-                setTextColor(if (showSceneBar) Color.parseColor("#38BDF8") else Color.parseColor("#94A3B8"))
+                saveHudPref("hud_scene_bar", showSceneBar)
+                applyHudVisibility()
             }
         }
         cleanBtn = makePillButton("CLEAN", "#CC111622", Color.WHITE, "#334155", padH = 9, padV = 6).apply {
@@ -244,6 +286,10 @@ class MainActivity : AppCompatActivity() {
         topBar.addView(hubStatsPill)
         topBar.addView(Space(this), LinearLayout.LayoutParams(0, 1, 1f))
         topBar.addView(headsetPill)
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        topBar.addView(lensesToggleBtn)
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        topBar.addView(toolsToggleBtn)
         topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
         topBar.addView(scenesBtn)
         topBar.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
@@ -288,15 +334,16 @@ class MainActivity : AppCompatActivity() {
             topMargin = dp(46)
         })
 
-        // --- LEFT ERGONOMIC THUMB RAIL (Lenses + Torch + Framing Grid) ---
+        // --- LEFT ERGONOMIC THUMB RAIL (Rear Lenses Only + Torch + Framing Grid) ---
         val leftRail = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
             background = pillBg("#C80B0F17", "#28FFFFFF", 18f)
             setPadding(dp(6), dp(8), dp(6), dp(8))
         }
+        leftRailView = leftRail
         val leftItemLp = { LinearLayout.LayoutParams(dp(64), -2) }
-        listOf("0.5×" to "ultra_wide", "1×" to "wide", "2×" to "telephoto", "FRNT" to "front").forEach { (label, lens) ->
+        listOf("0.5×" to "ultra_wide", "1×" to "wide", "2×" to "telephoto").forEach { (label, lens) ->
             val btn = makePillButton(
                 label,
                 if (lens == currentLens) "#FACC15" else "#161E2E",
@@ -332,6 +379,7 @@ class MainActivity : AppCompatActivity() {
             background = pillBg("#C80B0F17", "#28FFFFFF", 18f)
             setPadding(dp(7), dp(8), dp(7), dp(8))
         }
+        rightRailView = rightRail
         val rightItemLp = { LinearLayout.LayoutParams(dp(86), -2) }
 
         lockBtn = makePillButton("🔓 AE", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 6, padV = 7).apply {
@@ -352,7 +400,7 @@ class MainActivity : AppCompatActivity() {
         rightRail.addView(pauseBtn, rightItemLp())
         rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        val copyQuickBtn = makePillButton("👍 COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 10f, padH = 6, padV = 8).apply {
+        copyQuickBtn = makePillButton("👍 COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 10f, padH = 6, padV = 8).apply {
             setOnClickListener {
                 transport.sendCueAck(lastCue.ifEmpty { "READY" })
                 cueBanner.visibility = View.GONE
@@ -362,7 +410,7 @@ class MainActivity : AppCompatActivity() {
         rightRail.addView(copyQuickBtn, rightItemLp())
         rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        val pttBtn = makePillButton("🎙 PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 6, padV = 10).apply {
+        pttBtn = makePillButton("🎙 PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 6, padV = 10).apply {
             setOnTouchListener { v, ev ->
                 when (ev.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -484,9 +532,39 @@ class MainActivity : AppCompatActivity() {
         root.addView(dimOverlay, FrameLayout.LayoutParams(-1, -1))
 
         setContentView(root)
+        applyHudVisibility()
         wireCallbacks()
         acquireKeepAwakeLocks()
         ensurePermissions()
+    }
+
+    private fun saveHudPref(key: String, value: Boolean) {
+        getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putBoolean(key, value).apply()
+    }
+
+    private fun styleTogglePill(btn: TextView, visible: Boolean) {
+        btn.background = pillBg(if (visible) "#CC0E1B2E" else "#CC111622", if (visible) "#38BDF8" else "#334155")
+        btn.setTextColor(if (visible) Color.parseColor("#38BDF8") else Color.parseColor("#64748B"))
+    }
+
+    private fun applyHudVisibility() {
+        hubStatsPill.visibility = if (showStatsChip) View.VISIBLE else View.GONE
+        headsetPill.visibility = if (showIfbChip) View.VISIBLE else View.GONE
+        leftRailView.visibility = if (showLensRail) View.VISIBLE else View.GONE
+        rightRailView.visibility = if (showActionRail) View.VISIBLE else View.GONE
+        sceneDock.visibility = if (showSceneBar && hasScenesLoaded) View.VISIBLE else View.GONE
+
+        torchBtn.visibility = if (showTorchBtn) View.VISIBLE else View.GONE
+        gridCycleBtn.visibility = if (showGridBtn) View.VISIBLE else View.GONE
+        lockBtn.visibility = if (showLockBtn) View.VISIBLE else View.GONE
+        pauseBtn.visibility = if (showPauseBtn) View.VISIBLE else View.GONE
+        copyQuickBtn.visibility = if (showCopyBtn) View.VISIBLE else View.GONE
+        pttBtn.visibility = if (showPttGroup) View.VISIBLE else View.GONE
+        micVuBar.visibility = if (showPttGroup) View.VISIBLE else View.GONE
+
+        styleTogglePill(lensesToggleBtn, showLensRail)
+        styleTogglePill(toolsToggleBtn, showActionRail)
+        styleTogglePill(scenesBtn, showSceneBar)
     }
 
     @SuppressLint("WakelockTimeout")
@@ -532,7 +610,7 @@ class MainActivity : AppCompatActivity() {
         proPanel.visibility = View.GONE
         hudLayer.visibility = if (clean) View.GONE else View.VISIBLE
         if (clean) {
-            Toast.makeText(this, "Clean Monitor Mode — double-tap viewfinder to restore UI", Toast.LENGTH_SHORT).show()
+            Toast.makeText(this, "Clean Monitor — tap anywhere to show HUD", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -549,6 +627,10 @@ class MainActivity : AppCompatActivity() {
 
         val tapDetector = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
             override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                if (isCleanMode) {
+                    setCleanMonitorMode(false)
+                    return true
+                }
                 if (proPanel.visibility == View.VISIBLE) {
                     proPanel.visibility = View.GONE
                     return true
@@ -753,6 +835,35 @@ class MainActivity : AppCompatActivity() {
             }
         }
         box.addView(autoBtn)
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
+
+        box.addView(makeSectionTitle("CUSTOMIZE HUD (TAP TO HIDE / SHOW)"))
+        fun makeHudChip(label: String, prefKey: String, initOn: Boolean, onFlip: (Boolean) -> Unit): TextView {
+            var state = initOn
+            return makePillButton(label, if (state) "#0E1B2E" else "#111622", Color.parseColor(if (state) "#38BDF8" else "#64748B"), if (state) "#38BDF8" else "#334155", textSp = 10f, padH = 8, padV = 6).apply {
+                setOnClickListener {
+                    state = !state
+                    saveHudPref(prefKey, state)
+                    onFlip(state)
+                    styleTogglePill(this, state)
+                    applyHudVisibility()
+                }
+            }
+        }
+        val hudRow1 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hudRow1.addView(makeHudChip("STATS", "hud_stats", showStatsChip) { showStatsChip = it }); hudRow1.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        hudRow1.addView(makeHudChip("IFB EAR", "hud_ifb", showIfbChip) { showIfbChip = it }); hudRow1.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        hudRow1.addView(makeHudChip("LED", "hud_torch", showTorchBtn) { showTorchBtn = it }); hudRow1.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        hudRow1.addView(makeHudChip("GRID", "hud_grid", showGridBtn) { showGridBtn = it })
+        box.addView(hudRow1)
+        box.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+
+        val hudRow2 = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        hudRow2.addView(makeHudChip("AE LOCK", "hud_lock", showLockBtn) { showLockBtn = it }); hudRow2.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        hudRow2.addView(makeHudChip("PAUSE", "hud_pause", showPauseBtn) { showPauseBtn = it }); hudRow2.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        hudRow2.addView(makeHudChip("COPY", "hud_copy", showCopyBtn) { showCopyBtn = it }); hudRow2.addView(Space(this), LinearLayout.LayoutParams(dp(5), 1))
+        hudRow2.addView(makeHudChip("PTT+VU", "hud_ptt", showPttGroup) { showPttGroup = it })
+        box.addView(hudRow2)
         box.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
 
         box.addView(makeSectionTitle("AUDIO & HUB"))
@@ -974,7 +1085,8 @@ class MainActivity : AppCompatActivity() {
     private fun rebuildCustomSceneBar(roster: JSONObject) {
         customSceneRow.removeAllViews()
         if (!roster.optBoolean("allowMobileSceneSwitch", true)) {
-            sceneDock.visibility = View.GONE
+            hasScenesLoaded = false
+            applyHudVisibility()
             return
         }
         val custom = roster.optJSONArray("customScenes")
@@ -982,11 +1094,13 @@ class MainActivity : AppCompatActivity() {
         val count = custom?.length() ?: 0
         val useFallback = (count == 0 && fallback != null && fallback.length() > 0)
         if (count == 0 && !useFallback) {
-            sceneDock.visibility = View.GONE
+            hasScenesLoaded = false
+            applyHudVisibility()
             return
         }
 
-        sceneDock.visibility = if (showSceneBar) View.VISIBLE else View.GONE
+        hasScenesLoaded = true
+        applyHudVisibility()
         val pgm = roster.optString("programScene", "")
         val pvw = roster.optString("previewScene", "")
         val studio = roster.optBoolean("studioMode", false)

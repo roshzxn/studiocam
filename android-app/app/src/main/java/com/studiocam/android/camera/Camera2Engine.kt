@@ -292,9 +292,10 @@ class Camera2Engine(private val context: Context) {
 
     @SuppressLint("MissingPermission")
     fun openLens(lensKind: String) {
-        currentLens = lensKind
+        val safeLens = if (lensKind == "front") "wide" else lensKind
+        currentLens = safeLens
         if (videoPaused) return
-        val camId = pickCameraId(lensKind) ?: return
+        val camId = pickCameraId(safeLens) ?: return
         val chars = camMgr.getCameraCharacteristics(camId)
         activeChars = chars
         activeArray = chars.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
@@ -338,13 +339,8 @@ class Camera2Engine(private val context: Context) {
     }
 
     private fun pickCameraId(lensKind: String): String? {
-        val wantFacing = if (lensKind == "front") {
-            CameraCharacteristics.LENS_FACING_FRONT
-        } else {
-            CameraCharacteristics.LENS_FACING_BACK
-        }
         val candidates = camMgr.cameraIdList.filter { id ->
-            camMgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == wantFacing
+            camMgr.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK
         }
         if (candidates.isEmpty()) return camMgr.cameraIdList.firstOrNull()
         val sorted = candidates.sortedBy { id ->
@@ -492,7 +488,7 @@ class Camera2Engine(private val context: Context) {
     fun applyRemoteCommand(cmd: JSONObject) {
         if (cmd.has("lens")) {
             val l = cmd.optString("lens")
-            if (l.isNotEmpty() && l != currentLens) {
+            if (l.isNotEmpty() && l != "front" && l != currentLens) {
                 openLens(l)
                 return
             }

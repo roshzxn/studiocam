@@ -341,7 +341,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     grid->setSpacing(6);
 
     lens_combo_ = new QComboBox(ctrl_card);
-    lens_combo_->addItems({"wide", "ultra_wide", "telephoto", "front"});
+    lens_combo_->addItems({"wide", "ultra_wide", "telephoto"});
 
     iso_slider_ = new QSlider(Qt::Horizontal, ctrl_card);
     iso_slider_->setRange(100, 3200);
