@@ -329,6 +329,12 @@ static void rx_loop(StudioCamSource* s) {
             std::lock_guard<std::mutex> lk(s->sock_mu);
             s->active_sock = INVALID_SOCKET;
         }
+        {
+            std::lock_guard<std::mutex> dlk(s->dec_mu);
+            delete s->video_dec;
+            s->video_dec = nullptr;
+            s->active_codec = AV_CODEC_ID_NONE;
+        }
         net_close(sock);
         os_sleep_ms(500);
     }

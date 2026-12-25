@@ -88,9 +88,10 @@ class Camera2Engine(private val context: Context) {
     @Volatile private var cachedConfigNal: ByteArray? = null
 
     fun start(previewSurface: Surface, width: Int = currentWidth, height: Int = currentHeight, fps: Int = currentFps, hevc: Boolean = useHevc, bitrateMbps: Int = currentBitrateMbps) {
-        if (started && this.previewSurface === previewSurface && currentWidth == width && currentHeight == height && currentFps == fps && useHevc == hevc && currentBitrateMbps == bitrateMbps) return
+        if (started && this.previewSurface === previewSurface && currentWidth == width && currentHeight == height && currentFps == fps && useHevc == hevc && currentBitrateMbps == bitrateMbps && (videoPaused || cameraDevice != null)) return
         stop()
         started = true
+        videoPaused = false
         currentWidth = width
         currentHeight = height
         currentFps = fps
@@ -100,10 +101,27 @@ class Camera2Engine(private val context: Context) {
         this.previewSurface = previewSurface
         bgThread = HandlerThread("StudioCamCamera2").also { it.start() }
         bgHandler = Handler(bgThread!!.looper)
-        val bitrate = currentBitrateMbps * 1_000_000
-        setupMediaCodec(width, height, fps, bitrate = bitrate, hevc = hevc)
-        openLens(currentLens)
+        restartCameraPipeline(previewSurface)
         startCamMicLoop()
+    }
+
+    private fun restartCameraPipeline(surf: Surface) {
+        val bitrate = currentBitrateMbps * 1_000_000
+        cachedConfigNal = null
+        setupMediaCodec(currentWidth, currentHeight, currentFps, bitrate = bitrate, hevc = useHevc)
+        openLens(currentLens)
+    }
+
+    private fun stopCameraPipelineOnly() {
+        torchEnabled = false
+        try { captureSession?.close() } catch (_: Exception) {}
+        captureSession = null
+        try { cameraDevice?.close() } catch (_: Exception) {}
+        cameraDevice = null
+        requestBuilder = null
+        try { codec?.stop(); codec?.release() } catch (_: Exception) {}
+        codec = null
+        codecSurface = null
     }
 
     fun setResolution(width: Int, height: Int) {
@@ -196,13 +214,7 @@ class Camera2Engine(private val context: Context) {
         started = false
         try { micThread?.join(300) } catch (_: Exception) {}
         micThread = null
-        try { captureSession?.close() } catch (_: Exception) {}
-        captureSession = null
-        try { cameraDevice?.close() } catch (_: Exception) {}
-        cameraDevice = null
-        try { codec?.stop(); codec?.release() } catch (_: Exception) {}
-        codec = null
-        codecSurface = null
+        stopCameraPipelineOnly()
         bgThread?.quitSafely()
         bgThread = null
         bgHandler = null
@@ -281,6 +293,7 @@ class Camera2Engine(private val context: Context) {
     @SuppressLint("MissingPermission")
     fun openLens(lensKind: String) {
         currentLens = lensKind
+        if (videoPaused) return
         val camId = pickCameraId(lensKind) ?: return
         val chars = camMgr.getCameraCharacteristics(camId)
         activeChars = chars
@@ -376,18 +389,19 @@ class Camera2Engine(private val context: Context) {
 
     fun setZoom(ratio: Float): Float {
         zoomRatio = ratio.coerceIn(1.0f, maxZoomRatio)
-        applyControlsAndRepeat()
+        if (!videoPaused) applyControlsAndRepeat()
         return zoomRatio
     }
 
     fun toggleTorch(): Boolean {
-        if (!hasFlashUnit) return false
+        if (!hasFlashUnit || videoPaused) return false
         torchEnabled = !torchEnabled
         applyControlsAndRepeat()
         return torchEnabled
     }
 
     fun triggerTapToFocus(normX: Float, normY: Float) {
+        if (videoPaused) return
         val session = captureSession ?: return
         val b = requestBuilder ?: return
         val arr = activeArray ?: return
@@ -430,9 +444,19 @@ class Camera2Engine(private val context: Context) {
     }
 
     fun setVideoPaused(paused: Boolean) {
+        if (videoPaused == paused) return
         videoPaused = paused
-        if (!paused) {
-            requestSyncFrame()
+        if (paused) {
+            stopCameraPipelineOnly()
+            onStatus?.invoke("Camera Off (Paused)")
+            Log.i(TAG, "Camera hardware powered OFF (Paused)")
+        } else {
+            val surf = previewSurface
+            if (started && surf != null && surf.isValid) {
+                restartCameraPipeline(surf)
+                requestSyncFrame()
+                Log.i(TAG, "Camera hardware restarted ON (Resumed)")
+            }
         }
     }
 

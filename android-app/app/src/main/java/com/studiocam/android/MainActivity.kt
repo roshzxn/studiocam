@@ -13,9 +13,11 @@ import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
 import android.provider.Settings
 import android.text.InputType
 import android.view.*
@@ -29,6 +31,7 @@ import com.studiocam.android.camera.Camera2Engine
 import com.studiocam.android.intercom.IntercomManager
 import com.studiocam.android.network.StudioCamTransport
 import com.studiocam.android.ui.FocusReticleView
+import com.studiocam.android.ui.StudioCamLogoView
 import com.studiocam.android.ui.TallyFrameView
 import com.studiocam.android.ui.ViewfinderGridView
 import org.json.JSONObject
@@ -40,6 +43,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var intercom: IntercomManager
     private var sensorManager: SensorManager? = null
     private var accelSensor: Sensor? = null
+    private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
 
     private lateinit var vfWrap: FrameLayout
     private lateinit var surfaceView: SurfaceView
@@ -62,7 +67,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private lateinit var gridCycleBtn: TextView
     private lateinit var pauseBtn: TextView
     private lateinit var lockBtn: TextView
-    private lateinit var pausedBanner: TextView
+    private lateinit var pausedOverlay: FrameLayout
 
     private lateinit var sceneDock: LinearLayout
     private lateinit var customSceneRow: LinearLayout
@@ -194,6 +199,9 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
         }
 
         tallyPill = makePillButton("STANDBY", "#D91C2230", Color.WHITE, "#475569", padH = 12, padV = 6)
+        val appLogoTop = StudioCamLogoView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
+        }
         hubStatsPill = makePillButton("● $currentHubHost • 1080p • ${readBatteryPct()}%", "#CC0B0F17", Color.parseColor("#F59E0B"), "#475569", mono = true, padH = 11, padV = 6).apply {
             setOnClickListener { showHubDialog() }
         }
@@ -222,6 +230,8 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             }
         }
 
+        topBar.addView(appLogoTop)
+        topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
         topBar.addView(tallyPill)
         topBar.addView(Space(this), LinearLayout.LayoutParams(dp(6), 1))
         topBar.addView(hubStatsPill)
@@ -414,12 +424,47 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
             rightMargin = dp(86)
         })
 
-        // --- PAUSED BANNER (Always visible outside Clean Monitor hide so operator knows video is stopped) ---
-        pausedBanner = makePillButton("⏸ PAUSED — OBS DEACTIVATED (TAP TO RESUME)", "#E6F59E0B", Color.BLACK, "#FACC15", textSp = 13f, padH = 16, padV = 10).apply {
+        // --- CAMERA OFF PAUSE OVERLAY (Over viewfinder so top HUD, Scenes & PTT stay live) ---
+        pausedOverlay = FrameLayout(this).apply {
+            setBackgroundColor(Color.parseColor("#F506080D"))
             visibility = View.GONE
+            isClickable = true
+            isFocusable = true
+        }
+        val pauseCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            background = pillBg("#111622", "#334155", 20f)
+            setPadding(dp(24), dp(18), dp(24), dp(18))
+        }
+        val pauseLogo = StudioCamLogoView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(56), dp(56))
+        }
+        val pauseTitle = TextView(this).apply {
+            text = "CAMERA OFF (PAUSED)"
+            setTextColor(Color.parseColor("#FACC15"))
+            textSize = 15f
+            typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+            gravity = Gravity.CENTER
+        }
+        val pauseSub = TextView(this).apply {
+            text = "Sensor stopped • OBS deactivated\nScene Switcher & Intercom stay active"
+            setTextColor(Color.parseColor("#94A3B8"))
+            textSize = 11f
+            gravity = Gravity.CENTER
+        }
+        val resumePill = makePillButton("▶ TURN CAMERA BACK ON", "#E610B981", Color.BLACK, "#6EE7B7", textSp = 12f, padH = 16, padV = 9).apply {
             setOnClickListener { togglePauseVideo() }
         }
-        root.addView(pausedBanner, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        pauseCard.addView(pauseLogo)
+        pauseCard.addView(Space(this), LinearLayout.LayoutParams(1, dp(10)))
+        pauseCard.addView(pauseTitle)
+        pauseCard.addView(Space(this), LinearLayout.LayoutParams(1, dp(4)))
+        pauseCard.addView(pauseSub)
+        pauseCard.addView(Space(this), LinearLayout.LayoutParams(1, dp(12)))
+        pauseCard.addView(resumePill)
+        pausedOverlay.addView(pauseCard, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        vfWrap.addView(pausedOverlay, FrameLayout.LayoutParams(-1, -1))
 
         // --- OLED BATTERY-SAVER DIM OVERLAY ---
         dimOverlay = FrameLayout(this).apply {
@@ -438,7 +483,38 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
 
         setContentView(root)
         wireCallbacks()
+        acquireKeepAwakeLocks()
         ensurePermissions()
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireKeepAwakeLocks() {
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        try {
+            if (wakeLock == null) {
+                val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+                wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "StudioCam::CameraWakeLock")
+            }
+            if (wakeLock?.isHeld == false) wakeLock?.acquire()
+        } catch (_: Exception) {}
+        try {
+            if (wifiLock == null) {
+                val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wifiLock = wm.createWifiLock(mode, "StudioCam::LowLatencyWifi")
+            }
+            if (wifiLock?.isHeld == false) wifiLock?.acquire()
+        } catch (_: Exception) {}
+    }
+
+    private fun releaseKeepAwakeLocks() {
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
     }
 
     private fun cycleGridGuide() {
@@ -514,12 +590,15 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     private fun togglePauseVideo() {
         val nextPaused = !cameraEngine.videoPaused
         cameraEngine.setVideoPaused(nextPaused)
-        pausedBanner.visibility = if (nextPaused) View.VISIBLE else View.GONE
+        pausedOverlay.visibility = if (nextPaused) View.VISIBLE else View.GONE
         if (nextPaused) {
+            torchBtn.background = pillBg("#161E2E", "#28FFFFFF")
+            torchBtn.setTextColor(Color.WHITE)
             pauseBtn.text = "▶ PLAY"
             pauseBtn.background = pillBg("#E610B981", "#6EE7B7")
             pauseBtn.setTextColor(Color.BLACK)
         } else {
+            acquireKeepAwakeLocks()
             pauseBtn.text = "⏸ PAUSE"
             pauseBtn.background = pillBg("#1E293B", "#475569")
             pauseBtn.setTextColor(Color.WHITE)
@@ -987,9 +1066,18 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onResume() {
         super.onResume()
         hideSystemBars()
+        acquireKeepAwakeLocks()
         accelSensor?.let { sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
-        if (surfaceReady && hasPermissions() && surfaceView.holder.surface.isValid) {
+        if (surfaceReady && hasPermissions() && surfaceView.holder.surface.isValid && !cameraEngine.videoPaused) {
             cameraEngine.start(surfaceView.holder.surface)
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            hideSystemBars()
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         }
     }
 
@@ -1031,6 +1119,7 @@ class MainActivity : AppCompatActivity(), SensorEventListener {
     override fun onDestroy() {
         super.onDestroy()
         sensorManager?.unregisterListener(this)
+        releaseKeepAwakeLocks()
         cameraEngine.stop()
         intercom.stop()
         transport.stop()

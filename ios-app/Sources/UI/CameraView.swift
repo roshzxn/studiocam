@@ -30,6 +30,39 @@ struct CameraView: View {
             CameraPreviewLayer(session: camera.session)
                 .ignoresSafeArea()
 
+            if camera.videoPaused {
+                Color.black.opacity(0.94)
+                    .ignoresSafeArea()
+                VStack(spacing: 12) {
+                    ZStack {
+                        Circle()
+                            .stroke(LinearGradient(colors: [.red, .green], startPoint: .topLeading, endPoint: .bottomTrailing), lineWidth: 5)
+                            .frame(width: 64, height: 64)
+                        Circle()
+                            .fill(Color.cyan)
+                            .frame(width: 18, height: 18)
+                    }
+                    Text("CAMERA OFF (PAUSED)")
+                        .font(.headline.bold())
+                        .foregroundColor(.yellow)
+                    Text("Sensor stopped • OBS deactivated")
+                        .font(.caption)
+                        .foregroundColor(.gray)
+                    Button {
+                        camera.setVideoPaused(false)
+                        transport.sendControlJson(["type": "telemetry", "videoPaused": false])
+                    } label: {
+                        Text("▶ TURN CAMERA BACK ON")
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .background(Color.green)
+                            .foregroundColor(.black)
+                            .clipShape(Capsule())
+                    }
+                }
+            }
+
             TallyOverlay(
                 state: transport.tallyState,
                 programScene: transport.programScene,
@@ -67,22 +100,6 @@ struct CameraView: View {
                 }
 
                 Spacer()
-
-                if camera.videoPaused {
-                    Button {
-                        camera.videoPaused = false
-                        transport.sendControlJson(["type": "telemetry", "videoPaused": false])
-                    } label: {
-                        Text("⏸ PAUSED — OBS DEACTIVATED (TAP PLAY)")
-                            .font(.subheadline.bold())
-                            .padding(.horizontal, 16)
-                            .padding(.vertical, 10)
-                            .background(Color.yellow)
-                            .foregroundColor(.black)
-                            .clipShape(Capsule())
-                    }
-                    Spacer()
-                }
 
                 if let roster = transport.roster,
                    (roster.allowMobileSceneSwitch ?? true) {
@@ -146,8 +163,9 @@ struct CameraView: View {
                     Spacer()
 
                     Button(camera.videoPaused ? "▶ PLAY" : "PAUSE") {
-                        camera.videoPaused.toggle()
-                        transport.sendControlJson(["type": "telemetry", "videoPaused": camera.videoPaused])
+                        let nextPaused = !camera.videoPaused
+                        camera.setVideoPaused(nextPaused)
+                        transport.sendControlJson(["type": "telemetry", "videoPaused": nextPaused])
                     }
                     .font(.caption.bold())
                     .padding(.horizontal, 12)

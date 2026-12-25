@@ -111,6 +111,22 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         DispatchQueue.main.async { self.zoomFactor = clamped }
     }
 
+    func setVideoPaused(_ paused: Bool) {
+        DispatchQueue.main.async { self.videoPaused = paused }
+        videoQueue.async {
+            if paused {
+                if let dev = self.activeDevice, dev.hasTorch, dev.torchMode == .on {
+                    try? dev.lockForConfiguration()
+                    dev.torchMode = .off
+                    dev.unlockForConfiguration()
+                }
+                if self.session.isRunning { self.session.stopRunning() }
+            } else {
+                if !self.session.isRunning { self.session.startRunning() }
+            }
+        }
+    }
+
     func applyRemoteCommand(_ cmd: CamSetCommand) {
         if let lensStr = cmd.lens, let l = CameraLensKind(rawValue: lensStr) { switchLens(l) }
         if let i = cmd.iso { setManualISO(Float(i), shutterSeconds: (cmd.shutterNs ?? 16_666_667) / 1_000_000_000.0) }

@@ -2,6 +2,7 @@ import SwiftUI
 
 @main
 struct StudioCamApp: App {
+    @Environment(\.scenePhase) private var scenePhase
     @StateObject private var transport = StudioCamTransport()
     @StateObject private var camera = CameraEngine()
     @StateObject private var intercom = IntercomEngine()
@@ -43,6 +44,11 @@ struct StudioCamApp: App {
                     transport.sendTelemetry(headsetConnected: connected, mode: intercom.mode)
                 }
                 transport.startServersAndConnect(deviceName: UIDevice.current.name)
+            }
+            .onChange(of: scenePhase) { newPhase in
+                if newPhase == .active {
+                    UIApplication.shared.isIdleTimerDisabled = true
+                }
             }
         }
     }
