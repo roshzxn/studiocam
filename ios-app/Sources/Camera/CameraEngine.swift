@@ -1,4 +1,5 @@
 import AVFoundation
+import CoreVideo
 import Vision
 import UIKit
 
@@ -35,7 +36,7 @@ final class CameraEngine: NSObject, ObservableObject, AVCaptureVideoDataOutputSa
         configureDeviceInput(for: activeLens)
 
         let out = AVCaptureVideoDataOutput()
-        out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelBufferPixelFormatType_420YpCbCr8BiPlanarFullRange]
+        out.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarFullRange]
         out.alwaysDiscardsLateVideoFrames = true
         out.setSampleBufferDelegate(self, queue: videoQueue)
         if session.canAddOutput(out) { session.addOutput(out) }
