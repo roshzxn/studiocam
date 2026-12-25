@@ -1,0 +1,43 @@
+name: CI (Protocol & Android)
+
+on:
+  push:
+    branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
+
+jobs:
+  protocol-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build & Run Protocol Unit Tests
+        run: |
+          g++ -std=c++17 -O2 -Wall -Wextra \
+            -Ishared-protocol/include \
+            shared-protocol/tests/test_proto.cpp \
+            -o /tmp/test_proto
+          /tmp/test_proto
+      - name: Validate Mock Camera Simulator Syntax
+        run: python3 -m py_compile shared-protocol/sim/mock_camera.py
+
+  android-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+      - name: Test & Build Android APKs
+        working-directory: android-app
+        run: |
+          chmod +x gradlew
+          ./gradlew testDebugUnitTest assembleDebug assembleRelease
+      - name: Upload Android Release APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioCam-Android-APKs
+          path: |
+            android-app/app/build/outputs/apk/debug/app-debug.apk
+            android-app/app/build/outputs/apk/release/app-release.apk

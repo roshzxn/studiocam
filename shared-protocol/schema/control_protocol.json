@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "StudioCam v2 Control & Director Protocol",
+  "version": 2,
+  "messages": {
+    "hello": {
+      "description": "Sent by mobile camera on connect to OBS Studio Hub",
+      "example": {
+        "type": "hello",
+        "role": "camera",
+        "deviceId": "iphone-main-01",
+        "name": "iPhone Cam 1",
+        "os": "ios",
+        "transport": "usb",
+        "lenses": ["ultra_wide", "wide", "telephoto", "front"],
+        "codecs": ["h264", "hevc"],
+        "batteryPct": 92,
+        "thermal": "nominal",
+        "headsetConnected": true,
+        "intercomMode": "ifb_one_way"
+      }
+    },
+    "cam_set": {
+      "description": "Manual camera parameter override sent from OBS Studio Dock or mobile Director",
+      "example": {
+        "type": "cam_set",
+        "targetDeviceId": "iphone-main-01",
+        "lens": "wide",
+        "iso": 400,
+        "shutterNs": 16666667,
+        "wbKelvin": 4800,
+        "wbTint": 0,
+        "focusMode": "manual",
+        "focusDist": 0.65,
+        "zoom": 1.5,
+        "stabilization": "standard",
+        "fps": 60,
+        "bitrateKbps": 12000
+      }
+    },
+    "tally_state": {
+      "description": "Authoritative Program/Preview tally pushed from OBS TallyEngine",
+      "example": {
+        "type": "tally_state",
+        "sourceName": "iPhone Cam 1",
+        "state": "program",
+        "inProgram": true,
+        "inPreview": false,
+        "inTransition": false,
+        "programScene": "Main Teaching",
+        "previewScene": "Wide Stage",
+        "onAir": { "streaming": true, "recording": true }
+      }
+    },
+    "director_cue": {
+      "description": "Silent visual cue or voice PTT banner sent from OBS Studio Dock to camera operator",
+      "example": {
+        "type": "director_cue",
+        "targetDeviceId": "iphone-main-01",
+        "from": "Director",
+        "cue": "ZOOM IN",
+        "pttActive": true,
+        "durationMs": 4000
+      }
+    },
+    "cue_ack": {
+      "description": "One-tap operator acknowledgment sent back to OBS Studio Dock",
+      "example": {
+        "type": "cue_ack",
+        "deviceId": "iphone-main-01",
+        "cue": "ZOOM IN",
+        "status": "copy"
+      }
+    },
+    "obs_cmd": {
+      "description": "Remote OBS scene/output control (PIN gated when from mobile)",
+      "example": {
+        "type": "obs_cmd",
+        "action": "set_preview_scene",
+        "scene": "Wide Stage",
+        "pin": "1234"
+      }
+    },
+    "roster_sync": {
+      "description": "Live camera & scene roster pushed by OBS Hub to connected clients",
+      "example": {
+        "type": "roster_sync",
+        "programScene": "Main Teaching",
+        "previewScene": "Wide Stage",
+        "studioMode": true,
+        "streaming": true,
+        "recording": false,
+        "allowMobileSceneSwitch": true,
+        "pauseAction": "deactivate_hide",
+        "pauseFallbackScene": "Standby",
+        "customScenes": [
+          { "label": "MAIN CAM", "scene": "Main Teaching", "mode": "program_or_cut" },
+          { "label": "STANDBY", "scene": "Standby", "mode": "program_or_cut" }
+        ],
+        "scenes": ["Main Teaching", "Wide Stage", "Standby"],
+        "cameras": []
+      }
+    }
+  }
+}

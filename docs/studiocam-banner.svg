@@ -1,0 +1,55 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 320" fill="none">
+  <defs>
+    <linearGradient id="heroBg" x1="0" y1="0" x2="1200" y2="320" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#070A10"/>
+      <stop offset="55%" stop-color="#0E1524"/>
+      <stop offset="100%" stop-color="#0A111E"/>
+    </linearGradient>
+    <linearGradient id="tallyGrad" x1="70" y1="70" x2="250" y2="250" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EF4444"/>
+      <stop offset="50%" stop-color="#FACC15"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+  </defs>
+  <rect width="1200" height="320" rx="22" fill="url(#heroBg)"/>
+  <rect x="3" y="3" width="1194" height="314" rx="20" stroke="#222D42" stroke-width="3"/>
+
+  <!-- Subtle Broadcast Grid -->
+  <g stroke="#182235" stroke-width="1">
+    <line x1="0" y1="106" x2="1200" y2="106"/>
+    <line x1="0" y1="214" x2="1200" y2="214"/>
+    <line x1="400" y1="0" x2="400" y2="320"/>
+    <line x1="800" y1="0" x2="800" y2="320"/>
+  </g>
+
+  <!-- StudioCam Lens Emblem -->
+  <rect x="64" y="64" width="192" height="192" rx="42" fill="#0B101B" stroke="#2A3750" stroke-width="3"/>
+  <circle cx="160" cy="160" r="64" stroke="url(#tallyGrad)" stroke-width="7"/>
+  <circle cx="160" cy="160" r="46" fill="#090D16" stroke="#334155" stroke-width="3"/>
+  <circle cx="160" cy="160" r="26" fill="#0B1426" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="160" cy="160" r="10" fill="#38BDF8"/>
+  <circle cx="151" cy="150" r="5" fill="#FFFFFF" opacity="0.7"/>
+  <circle cx="218" cy="102" r="9" fill="#EF4444"/>
+
+  <!-- Wordmark & Tagline -->
+  <text x="304" y="138" fill="#F8FAFC" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="68" font-weight="900" letter-spacing="-1">STUDIO<tspan fill="#38BDF8">CAM</tspan></text>
+  <rect x="752" y="96" width="128" height="34" rx="8" fill="#1D4ED8"/>
+  <text x="816" y="119" text-anchor="middle" fill="#DBEAFE" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="16" font-weight="800" letter-spacing="1.5">OBS PRO</text>
+
+  <text x="306" y="182" fill="#94A3B8" font-family="Inter, Segoe UI, Arial, sans-serif" font-size="23" font-weight="500">All-in-One Multi-Camera Hub, Tally, GPU LUT/PTZ &amp; Isolated Director IFB inside OBS Studio</text>
+
+  <!-- Feature Pills -->
+  <g font-family="monospace" font-size="14" font-weight="700">
+    <rect x="306" y="214" width="166" height="34" rx="17" fill="#1E1016" stroke="#EF4444" stroke-width="1.5"/>
+    <text x="389" y="236" text-anchor="middle" fill="#FCA5A5">● LIVE / PREVIEW</text>
+
+    <rect x="486" y="214" width="182" height="34" rx="17" fill="#0B1F1B" stroke="#10B981" stroke-width="1.5"/>
+    <text x="577" y="236" text-anchor="middle" fill="#6EE7B7">🎙 OBS IFB INTERCOM</text>
+
+    <rect x="682" y="214" width="186" height="34" rx="17" fill="#0E1B2E" stroke="#38BDF8" stroke-width="1.5"/>
+    <text x="775" y="236" text-anchor="middle" fill="#7DD3FC">🎬 1080p/60 + HEVC</text>
+
+    <rect x="882" y="214" width="182" height="34" rx="17" fill="#1E1B0E" stroke="#FACC15" stroke-width="1.5"/>
+    <text x="973" y="236" text-anchor="middle" fill="#FDE047">⚡ SCENE CHANGER</text>
+  </g>
+</svg>

@@ -1,0 +1,43 @@
+name: StudioCam
+options:
+  bundleIdPrefix: com.studiocam
+  deploymentTarget:
+    iOS: "16.0"
+  xcodeVersion: "15.4"
+
+packages:
+  SwiftOpus:
+    url: https://github.com/yoshimkd/swift-opus.git
+    from: "0.2.0"
+
+targets:
+  StudioCam:
+    type: application
+    platform: iOS
+    sources:
+      - path: Sources
+    dependencies:
+      - package: SwiftOpus
+        product: Opus
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.studiocam.ios
+        SWIFT_VERSION: "5.9"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        CODE_SIGNING_ALLOWED: "NO"
+    info:
+      path: Sources/Info.plist
+      properties:
+        CFBundleDisplayName: StudioCam
+        NSCameraUsageDescription: "StudioCam uses your iPhone cameras to stream low-latency video to OBS Studio."
+        NSMicrophoneUsageDescription: "StudioCam uses your microphone for camera audio and Walkie-Talkie intercom."
+        NSLocalNetworkUsageDescription: "StudioCam connects to OBS Studio over Wi-Fi and USB for video, tally, and intercom."
+        NSBonjourServices:
+          - "_studiocam._tcp"
+        UIBackgroundModes:
+          - audio
+        UIRequiresFullScreen: true
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationLandscapeRight
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationPortrait

@@ -1,0 +1,83 @@
+uniform float4x4 ViewProj;
+uniform texture2d image;
+uniform texture3d clut_3d;
+
+// Virtual PTZ UV transform
+uniform float2 ptz_scale;
+uniform float2 ptz_offset;
+
+// Color match & LUT controls
+uniform float exposure;    // -2.0 .. +2.0 EV
+uniform float contrast;    // 0.5 .. 1.5
+uniform float saturation;  // 0.0 .. 2.0
+uniform float warmth;      // -0.5 .. +0.5 (R/B shift)
+uniform float tint;        // -0.5 .. +0.5 (G shift)
+uniform float lut_amount;  // 0.0 .. 1.0
+uniform float3 clut_scale;
+uniform float3 clut_offset;
+uniform int use_lut;
+
+sampler_state textureSampler {
+	Filter    = Linear;
+	AddressU  = Clamp;
+	AddressV  = Clamp;
+	AddressW  = Clamp;
+};
+
+struct VertDataIn {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+struct VertDataOut {
+	float4 pos : POSITION;
+	float2 uv  : TEXCOORD0;
+};
+
+VertDataOut VSStudioCam(VertDataIn v_in)
+{
+	VertDataOut vert_out;
+	vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+	vert_out.uv  = v_in.uv * ptz_scale + ptz_offset;
+	return vert_out;
+}
+
+float4 PSStudioCam(VertDataOut v_in) : TARGET
+{
+	float4 rgba = image.Sample(textureSampler, v_in.uv);
+	float3 rgb = rgba.rgb;
+
+	// Exposure (EV stops)
+	rgb *= pow(2.0, exposure);
+
+	// Warmth / Tint white-balance trim
+	rgb.r *= (1.0 + warmth * 0.25);
+	rgb.b *= (1.0 - warmth * 0.25);
+	rgb.g *= (1.0 + tint * 0.20);
+
+	// Contrast around 0.5 midpoint
+	rgb = (rgb - 0.5) * contrast + 0.5;
+
+	// Saturation
+	float luma = dot(rgb, float3(0.2126, 0.7152, 0.0722));
+	rgb = lerp(float3(luma, luma, luma), rgb, saturation);
+	rgb = clamp(rgb, 0.0, 1.0);
+
+	// Optional 3D .cube LUT color grading
+	if (use_lut > 0 && lut_amount > 0.001) {
+		float3 uvw = rgb * clut_scale + clut_offset;
+		float3 graded = clut_3d.Sample(textureSampler, uvw).rgb;
+		rgb = lerp(rgb, graded, lut_amount);
+	}
+
+	return float4(rgb, rgba.a);
+}
+
+technique Draw
+{
+	pass
+	{
+		vertex_shader = VSStudioCam(v_in);
+		pixel_shader  = PSStudioCam(v_in);
+	}
+}

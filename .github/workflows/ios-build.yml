@@ -1,0 +1,53 @@
+name: Build iOS App
+
+on:
+  push:
+    paths:
+      - "ios-app/**"
+      - ".github/workflows/ios-build.yml"
+  workflow_dispatch:
+
+jobs:
+  build-ios:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install XcodeGen
+        run: brew install xcodegen
+      - name: Generate Xcode Project
+        working-directory: ios-app
+        run: xcodegen generate
+      - name: Simulator Compile Check (No-Sign Verify)
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project StudioCam.xcodeproj \
+            -scheme StudioCam \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination 'generic/platform=iOS Simulator' \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Build StudioCam (Unsigned iOS App)
+        working-directory: ios-app
+        run: |
+          xcodebuild \
+            -project StudioCam.xcodeproj \
+            -scheme StudioCam \
+            -configuration Release \
+            -sdk iphoneos \
+            CODE_SIGNING_ALLOWED=NO \
+            build
+      - name: Package Sideload-Ready StudioCam.ipa
+        working-directory: ios-app/build/Release-iphoneos
+        run: |
+          mkdir -p Payload
+          cp -R StudioCam.app Payload/
+          zip -qry ../../StudioCam.ipa Payload
+      - name: Upload Unsigned App & IPA Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: StudioCam-iOS-Release
+          path: |
+            ios-app/build/Release-iphoneos/StudioCam.app
+            ios-app/StudioCam.ipa

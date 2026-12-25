@@ -1,0 +1,31 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" fill="none">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="256" y2="256" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#0B0F17"/>
+      <stop offset="100%" stop-color="#141C2B"/>
+    </linearGradient>
+    <linearGradient id="ring" x1="36" y1="36" x2="220" y2="220" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#EF4444"/>
+      <stop offset="50%" stop-color="#FACC15"/>
+      <stop offset="100%" stop-color="#10B981"/>
+    </linearGradient>
+    <linearGradient id="glass" x1="72" y1="72" x2="184" y2="184" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1E3A8A"/>
+      <stop offset="100%" stop-color="#0EA5E9"/>
+    </linearGradient>
+  </defs>
+  <rect width="256" height="256" rx="54" fill="url(#bg)"/>
+  <rect x="6" y="6" width="244" height="244" rx="48" stroke="#243047" stroke-width="4"/>
+  <!-- Tally Frame Glow -->
+  <circle cx="128" cy="128" r="82" stroke="url(#ring)" stroke-width="8" opacity="0.92"/>
+  <!-- Outer Lens Housing -->
+  <circle cx="128" cy="128" r="64" fill="#090D16" stroke="#334155" stroke-width="4"/>
+  <!-- Aperture Blades -->
+  <circle cx="128" cy="128" r="46" fill="url(#glass)" opacity="0.22"/>
+  <circle cx="128" cy="128" r="34" fill="#0B1220" stroke="#38BDF8" stroke-width="3"/>
+  <circle cx="128" cy="128" r="14" fill="#38BDF8"/>
+  <circle cx="116" cy="114" r="7" fill="#FFFFFF" opacity="0.65"/>
+  <!-- On-Air / Preview Tally Dots -->
+  <circle cx="204" cy="52" r="12" fill="#EF4444"/>
+  <circle cx="204" cy="52" r="6" fill="#FCA5A5"/>
+</svg>

@@ -1,0 +1,135 @@
+#pragma once
+
+#include "tally_engine.hpp"
+#include <obs.h>
+#include <QHostAddress>
+#include <QJsonArray>
+#include <QJsonObject>
+#include <QObject>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QTimer>
+#include <QUdpSocket>
+#include <cstdint>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+namespace studiocam {
+
+struct CustomSceneSlot {
+    std::string label;
+    std::string scene;
+    std::string mode = "program_or_cut"; // "program_or_cut" | "preview_only"
+};
+
+struct CameraRecord {
+    uint32_t cam_id = 0;
+    std::string device_id;
+    std::string name;
+    std::string source_name;
+    std::string os;
+    std::string transport;
+    std::string peer_ip;
+    uint16_t intercom_udp_port = 47472;
+    int battery_pct = -1;
+    std::string thermal = "nominal";
+    bool headset_connected = false;
+    bool video_paused = false;
+    std::string intercom_mode = "ifb_one_way";
+    std::vector<std::string> lenses;
+    std::string last_cue;
+    std::string last_ack;
+    std::string thumb_b64;
+    QJsonObject last_cam_settings;
+};
+
+struct ClientConn {
+    QTcpSocket* sock = nullptr;
+    bool is_websocket = false;
+    bool ws_handshake_done = false;
+    std::string role; // "camera" | "director"
+    std::string device_id;
+    uint32_t cam_id = 0;
+    QByteArray rx_buf;
+};
+
+class CameraHub : public QObject {
+    Q_OBJECT
+public:
+    static CameraHub& instance();
+
+    bool start(uint16_t port = 47471);
+    void stop();
+
+    void load_config();
+    void save_config();
+
+    void set_director_pin(const std::string& pin);
+    void bind_device_to_source(const std::string& device_id, const std::string& source_name);
+    void update_preview_thumb(const std::string& source_name, const std::string& jpeg_b64);
+
+    // Custom scenes & pause policy configured in OBS Dock
+    void set_custom_scenes(const std::vector<CustomSceneSlot>& scene_slots);
+    std::vector<CustomSceneSlot> custom_scenes() const;
+    void set_allow_mobile_scene_switch(bool allow);
+    bool allow_mobile_scene_switch() const;
+    void set_pause_policy(const std::string& action, const std::string& fallback_scene);
+    std::string pause_action() const;
+    std::string pause_fallback_scene() const;
+
+    // Commands from OBS Dock or Director
+    void send_cam_settings(const std::string& device_id, const QJsonObject& params);
+    void send_director_cue(const std::string& device_id, const std::string& from, const std::string& cue, bool ptt_active);
+    void broadcast_roster();
+    void push_tally_snapshot(const TallySnapshot& snap);
+
+    std::vector<CameraRecord> cameras() const;
+    bool find_camera_by_id(uint32_t cam_id, CameraRecord& out) const;
+    bool find_camera_by_device(const std::string& device_id, CameraRecord& out) const;
+
+signals:
+    void rosterUpdated();
+    void cueAcknowledged(const QString& deviceId, const QString& cue);
+    void directorPttStateChanged(bool active, uint32_t targetCamId, const QString& from);
+    void cameraPauseChanged(const QString& deviceName, bool paused);
+
+private slots:
+    void onNewConnection();
+    void onSocketReadyRead();
+    void onSocketDisconnected();
+
+private:
+    CameraHub() = default;
+    ~CameraHub() override = default;
+
+    void handle_ws_upgrade(ClientConn& c);
+    void handle_json_message(ClientConn& c, const QJsonObject& obj);
+    void send_json_to(ClientConn& c, const QJsonObject& obj);
+    void send_tally_to_camera(ClientConn& c, const CameraRecord& rec, const TallySnapshot& snap);
+    void execute_obs_cmd(const QJsonObject& obj);
+    void apply_pause_in_obs(const std::string& device_id, const std::string& source_name, bool paused);
+    void release_hidden_items_for(const std::string& device_id);
+    uint32_t assign_cam_id(const std::string& device_id);
+
+    QTcpServer* server_ = nullptr;
+    QUdpSocket* beacon_sock_ = nullptr;
+    QTimer* beacon_timer_ = nullptr;
+    uint16_t hub_port_ = 47471;
+    mutable std::mutex mu_;
+    std::unordered_map<QTcpSocket*, ClientConn> conns_;
+    std::unordered_map<std::string, CameraRecord> cameras_;
+    std::unordered_map<std::string, uint32_t> id_map_;
+    std::unordered_map<std::string, std::vector<obs_sceneitem_t*>> hidden_items_by_dev_;
+    std::unordered_map<std::string, std::string> pre_pause_scene_by_dev_;
+
+    std::vector<CustomSceneSlot> custom_scenes_;
+    bool allow_mobile_scene_switch_ = true;
+    std::string pause_action_ = "deactivate_hide"; // "deactivate_hide" | "switch_fallback_scene"
+    std::string pause_fallback_scene_;
+
+    uint32_t next_cam_id_ = 1;
+    std::string director_pin_ = "1234";
+};
+
+} // namespace studiocam
