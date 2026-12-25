@@ -25,6 +25,32 @@ final class StudioCamProtocolTests: XCTestCase {
         XCTAssertEqual(pkt[3] & 0x08, 0x08) // PCM16 flag set
     }
 
+    func testChunkIntercomPcmStaysUnderMtuWithoutDataLoss() {
+        // 4096 stereo/mono samples = 8192 bytes (typical iOS AVAudioInputNode tap buffer size)
+        let original = Data((0..<8192).map { UInt8($0 & 0xFF) })
+        let chunks = StudioCamTransport.chunkIntercomPcm(original, chunkBytes: 960)
+        XCTAssertEqual(chunks.count, 9) // 8 * 960 + 512 = 8192
+        XCTAssertEqual(chunks.first?.count, 960)
+        XCTAssertEqual(chunks.last?.count, 512)
+        let reassembled = chunks.reduce(into: Data()) { $0.append($1) }
+        XCTAssertEqual(reassembled, original)
+
+        // Verify USB TCP relay wrapping (PacketType::IntercomOpus = 3, priority flag = 0x10)
+        let siPkt = StudioCamTransport.packIntercomPcmPacket(
+            pcm: chunks[0],
+            srcCamId: 1,
+            targetCamId: 0,
+            seq: 1,
+            isDirector: false
+        )
+        let usbFrame = StudioCamTransport.packMediaFrameBytes(type: 3, flags: 0x10, ptsUs: 55_000, payload: siPkt)
+        XCTAssertEqual(usbFrame[0], 0x53)
+        XCTAssertEqual(usbFrame[1], 0x43)
+        XCTAssertEqual(usbFrame[2], 3)
+        XCTAssertEqual(usbFrame[3], 0x10)
+        XCTAssertEqual(usbFrame.count, 16 + 18 + 960)
+    }
+
     func testDecodeRosterWithCustomScenesAndRearLenses() throws {
         let json = """
         {

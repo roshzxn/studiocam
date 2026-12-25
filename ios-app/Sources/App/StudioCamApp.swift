@@ -15,6 +15,9 @@ struct StudioCamApp: App {
                 .environmentObject(intercom)
                 .preferredColorScheme(.dark)
                 .onAppear {
+                    guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+                        return
+                    }
                     UIApplication.shared.isIdleTimerDisabled = true
                     intercom.configureAudioSessionOnce(mode: .ifbOneWay)
                     camera.start { nalData, isKeyframe, isHevc, ptsUs in
@@ -37,7 +40,10 @@ struct StudioCamApp: App {
                     intercom.onHeadsetChanged = { connected in
                         transport.sendTelemetry(headsetConnected: connected, mode: intercom.mode, videoPaused: camera.videoPaused)
                     }
-                    transport.startServersAndConnect(deviceName: UIDevice.current.name)
+                    transport.startServersAndConnect(
+                        deviceName: UIDevice.current.name,
+                        headsetConnected: IntercomEngine.isHeadsetRouteConnected()
+                    )
                 }
                 .onChange(of: scenePhase) { newPhase in
                     if newPhase == .active {

@@ -28,22 +28,34 @@ final class StudioCamTransport: ObservableObject {
     private var seq: UInt32 = 0
     private var deviceId: String = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
     private var deviceName: String = UIDevice.current.name
+    private var initialHeadsetConnected: Bool = false
     private let sendQueue = DispatchQueue(label: "studiocam.tx", qos: .userInteractive)
     private var rxControlBuf = Data()
+    private var controlReadyOnSendQueue = false
+    private var activeHostOnSendQueue = UserDefaults.standard.string(forKey: "hubHost") ?? "192.168.1.98"
 
-    func startServersAndConnect(deviceName: String) {
+    func startServersAndConnect(deviceName: String, headsetConnected: Bool = false) {
         self.deviceName = deviceName
+        self.initialHeadsetConnected = headsetConnected
+        let host = hubHost
+        sendQueue.async { [weak self] in
+            self?.activeHostOnSendQueue = host
+        }
         startMediaTcpListener(port: 47470)
         startIntercomUdpListener(port: 47472)
         startDiscoveryListener()
-        connectControl(host: hubHost, port: 47471)
+        connectControl(host: host, port: 47471)
     }
 
     func updateHubHost(_ host: String) {
         hubHost = host
         UserDefaults.standard.set(host, forKey: "hubHost")
-        controlConn?.cancel()
-        connectControl(host: host, port: 47471)
+        sendQueue.async { [weak self] in
+            self?.activeHostOnSendQueue = host
+            self?.controlReadyOnSendQueue = false
+            self?.controlConn?.cancel()
+            self?.connectControl(host: host, port: 47471)
+        }
     }
 
     func discoverHub() {
@@ -206,6 +218,7 @@ final class StudioCamTransport: ObservableObject {
         self.intercomUdp = udp
 
         conn.stateUpdateHandler = { [weak self] state in
+            self?.controlReadyOnSendQueue = (state == .ready)
             DispatchQueue.main.async {
                 self?.isControlConnected = (state == .ready)
             }
@@ -261,7 +274,7 @@ final class StudioCamTransport: ObservableObject {
             "codecs": ["h264", "hevc"],
             "batteryPct": pct,
             "thermal": "nominal",
-            "headsetConnected": true,
+            "headsetConnected": initialHeadsetConnected,
             "intercomMode": "ifb_one_way"
         ])
     }
@@ -324,9 +337,49 @@ final class StudioCamTransport: ObservableObject {
     }
 
     func sendIntercomPcm(_ pcm: Data, targetCamId: UInt32, isDirector: Bool) {
-        seq &+= 1
-        let pkt = Self.packIntercomPcmPacket(pcm: pcm, srcCamId: 1, targetCamId: targetCamId, seq: seq, isDirector: isDirector)
-        intercomUdp?.send(content: pkt, completion: .contentProcessed { _ in })
+        let chunks = Self.chunkIntercomPcm(pcm)
+        guard !chunks.isEmpty else { return }
+
+        sendQueue.async { [weak self] in
+            guard let self = self else { return }
+            let useTcpMediaRelay = (self.activeHostOnSendQueue == "127.0.0.1") || !self.controlReadyOnSendQueue
+            let canSendUdp = (self.activeHostOnSendQueue != "127.0.0.1") && self.intercomUdp != nil
+
+            for chunk in chunks {
+                self.seq &+= 1
+                let pkt = Self.packIntercomPcmPacket(
+                    pcm: chunk,
+                    srcCamId: 1,
+                    targetCamId: targetCamId,
+                    seq: self.seq,
+                    isDirector: isDirector
+                )
+                if canSendUdp {
+                    self.intercomUdp?.send(content: pkt, completion: .contentProcessed { _ in })
+                }
+                if useTcpMediaRelay, let conn = self.mediaConn, conn.state == .ready {
+                    let pts = UInt64(CACurrentMediaTime() * 1_000_000)
+                    let framed = Self.packMediaFrameBytes(type: 3, flags: 0x10, ptsUs: pts, payload: pkt)
+                    conn.send(content: framed, completion: .contentProcessed { _ in })
+                }
+            }
+        }
+    }
+
+    static func chunkIntercomPcm(_ pcm: Data, chunkBytes: Int = 960) -> [Data] {
+        guard !pcm.isEmpty, chunkBytes > 0 else { return [] }
+        if pcm.count <= chunkBytes {
+            return [pcm]
+        }
+        var result: [Data] = []
+        result.reserveCapacity((pcm.count + chunkBytes - 1) / chunkBytes)
+        var offset = pcm.startIndex
+        while offset < pcm.endIndex {
+            let end = pcm.index(offset, offsetBy: chunkBytes, limitedBy: pcm.endIndex) ?? pcm.endIndex
+            result.append(pcm.subdata(in: offset..<end))
+            offset = end
+        }
+        return result
     }
 
     static func packIntercomPcmPacket(pcm: Data, srcCamId: UInt32, targetCamId: UInt32, seq: UInt32, isDirector: Bool) -> Data {

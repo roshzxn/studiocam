@@ -314,6 +314,14 @@ struct CameraView: View {
                             Text("One-Way IFB (Recommended)").tag(IntercomMode.ifbOneWay)
                             Text("Two-Way Walkie PTT").tag(IntercomMode.walkieTwoWay)
                         }
+                        .onChange(of: intercom.mode) { newMode in
+                            intercom.configureAudioSessionOnce(mode: newMode)
+                            transport.sendTelemetry(
+                                headsetConnected: intercom.headsetConnected,
+                                mode: newMode,
+                                videoPaused: camera.videoPaused
+                            )
+                        }
                         Toggle("Allow Speaker (Rehearsal Only)", isOn: $intercom.allowSpeakerOverride)
                     }
                 }
