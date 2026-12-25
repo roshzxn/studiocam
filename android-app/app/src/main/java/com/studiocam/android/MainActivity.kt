@@ -111,7 +111,8 @@ class MainActivity : AppCompatActivity() {
         text = label
         setTextColor(textColor)
         textSize = textSp
-        typeface = if (mono) Typeface.create(Typeface.MONOSPACE, Typeface.BOLD) else Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
+        typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+        isSingleLine = true
         gravity = Gravity.CENTER
         background = pillBg(fillHex, strokeHex)
         setPadding(dp(padH), dp(padV), dp(padH), dp(padV))
@@ -164,8 +165,8 @@ class MainActivity : AppCompatActivity() {
         vfWrap.addView(surfaceView, FrameLayout.LayoutParams(-1, -1, Gravity.CENTER))
 
         gridView = ViewfinderGridView(this).apply {
-            guideMode = ViewfinderGridView.GuideMode.THIRDS
-            visibility = View.VISIBLE
+            guideMode = ViewfinderGridView.GuideMode.NONE
+            visibility = View.GONE
         }
         vfWrap.addView(gridView, FrameLayout.LayoutParams(-1, -1))
 
@@ -294,36 +295,34 @@ class MainActivity : AppCompatActivity() {
             background = pillBg("#C80B0F17", "#28FFFFFF", 18f)
             setPadding(dp(6), dp(8), dp(6), dp(8))
         }
+        val leftItemLp = { LinearLayout.LayoutParams(dp(64), -2) }
         listOf("0.5×" to "ultra_wide", "1×" to "wide", "2×" to "telephoto", "FRNT" to "front").forEach { (label, lens) ->
             val btn = makePillButton(
                 label,
                 if (lens == currentLens) "#FACC15" else "#161E2E",
                 if (lens == currentLens) Color.BLACK else Color.WHITE,
                 if (lens == currentLens) "#FDE047" else "#28FFFFFF",
-                textSp = 11f, padH = 8, padV = 7
+                textSp = 11f, padH = 6, padV = 7
             ).apply {
-                minWidth = dp(52)
                 setOnClickListener { selectLens(lens) }
             }
             lensButtons[lens] = btn
-            leftRail.addView(btn)
-            leftRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(5)))
+            leftRail.addView(btn, leftItemLp())
+            leftRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(5)))
         }
-        torchBtn = makePillButton("⚡ LED", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 6, padV = 6).apply {
-            minWidth = dp(52)
+        torchBtn = makePillButton("⚡ LED", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 5, padV = 7).apply {
             setOnClickListener {
                 val on = cameraEngine.toggleTorch()
                 background = pillBg(if (on) "#FACC15" else "#161E2E", "#28FFFFFF")
                 setTextColor(if (on) Color.BLACK else Color.WHITE)
             }
         }
-        leftRail.addView(torchBtn)
-        leftRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(5)))
-        gridCycleBtn = makePillButton("⊞ 3x3", "#161E2E", Color.parseColor("#38BDF8"), "#38BDF8", textSp = 10f, padH = 6, padV = 6).apply {
-            minWidth = dp(52)
+        leftRail.addView(torchBtn, leftItemLp())
+        leftRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(5)))
+        gridCycleBtn = makePillButton("⊞ Off", "#161E2E", Color.parseColor("#38BDF8"), "#38BDF8", textSp = 10f, padH = 5, padV = 7).apply {
             setOnClickListener { cycleGridGuide() }
         }
-        leftRail.addView(gridCycleBtn)
+        leftRail.addView(gridCycleBtn, leftItemLp())
         hudLayer.addView(leftRail, FrameLayout.LayoutParams(-2, -2, Gravity.START or Gravity.CENTER_VERTICAL))
 
         // --- RIGHT ERGONOMIC THUMB RAIL (AE Lock + Pause/Play + Copy + PTT + VU) ---
@@ -333,9 +332,9 @@ class MainActivity : AppCompatActivity() {
             background = pillBg("#C80B0F17", "#28FFFFFF", 18f)
             setPadding(dp(7), dp(8), dp(7), dp(8))
         }
+        val rightItemLp = { LinearLayout.LayoutParams(dp(86), -2) }
 
-        lockBtn = makePillButton("🔓 AE", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 8, padV = 6).apply {
-            minWidth = dp(64)
+        lockBtn = makePillButton("🔓 AE", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 6, padV = 7).apply {
             setOnClickListener {
                 val next = !cameraEngine.aeAfLocked
                 cameraEngine.setAeAfLocked(next)
@@ -344,29 +343,26 @@ class MainActivity : AppCompatActivity() {
                 setTextColor(if (next) Color.BLACK else Color.WHITE)
             }
         }
-        rightRail.addView(lockBtn)
-        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+        rightRail.addView(lockBtn, rightItemLp())
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        pauseBtn = makePillButton("⏸ PAUSE", "#1E293B", Color.WHITE, "#475569", textSp = 11f, padH = 8, padV = 8).apply {
-            minWidth = dp(64)
+        pauseBtn = makePillButton("⏸ PAUSE", "#1E293B", Color.WHITE, "#475569", textSp = 10f, padH = 6, padV = 8).apply {
             setOnClickListener { togglePauseVideo() }
         }
-        rightRail.addView(pauseBtn)
-        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+        rightRail.addView(pauseBtn, rightItemLp())
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        val copyQuickBtn = makePillButton("👍 COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 11f, padH = 8, padV = 8).apply {
-            minWidth = dp(64)
+        val copyQuickBtn = makePillButton("👍 COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 10f, padH = 6, padV = 8).apply {
             setOnClickListener {
                 transport.sendCueAck(lastCue.ifEmpty { "READY" })
                 cueBanner.visibility = View.GONE
                 Toast.makeText(this@MainActivity, "Sent COPY ack", Toast.LENGTH_SHORT).show()
             }
         }
-        rightRail.addView(copyQuickBtn)
-        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+        rightRail.addView(copyQuickBtn, rightItemLp())
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        val pttBtn = makePillButton("🎙 PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 8, padV = 11).apply {
-            minWidth = dp(64)
+        val pttBtn = makePillButton("🎙 PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 6, padV = 10).apply {
             setOnTouchListener { v, ev ->
                 when (ev.action) {
                     MotionEvent.ACTION_DOWN -> {
@@ -383,15 +379,15 @@ class MainActivity : AppCompatActivity() {
                 true
             }
         }
-        rightRail.addView(pttBtn)
-        rightRail.addView(Space(this), LinearLayout.LayoutParams(1, dp(5)))
+        rightRail.addView(pttBtn, rightItemLp())
+        rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(5)))
 
         micVuBar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
             max = 100
             progress = 0
             progressTintList = ColorStateList.valueOf(Color.parseColor("#10B981"))
             progressBackgroundTintList = ColorStateList.valueOf(Color.parseColor("#1E293B"))
-            layoutParams = LinearLayout.LayoutParams(dp(58), dp(6))
+            layoutParams = LinearLayout.LayoutParams(dp(74), dp(6))
         }
         rightRail.addView(micVuBar)
         hudLayer.addView(rightRail, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
@@ -417,8 +413,8 @@ class MainActivity : AppCompatActivity() {
         sceneDock.addView(Space(this), LinearLayout.LayoutParams(dp(8), 1))
         sceneDock.addView(sceneScroll, LinearLayout.LayoutParams(-2, -2))
         hudLayer.addView(sceneDock, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
-            leftMargin = dp(76)
-            rightMargin = dp(84)
+            leftMargin = dp(82)
+            rightMargin = dp(104)
             bottomMargin = dp(6)
         })
 
@@ -427,7 +423,7 @@ class MainActivity : AppCompatActivity() {
         hudLayer.addView(proPanel, FrameLayout.LayoutParams(dp(310), -1, Gravity.END).apply {
             topMargin = dp(44)
             bottomMargin = dp(52)
-            rightMargin = dp(86)
+            rightMargin = dp(106)
         })
 
         // --- CAMERA OFF PAUSE OVERLAY (Over viewfinder so top HUD, Scenes & PTT stay live) ---

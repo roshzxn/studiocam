@@ -52,9 +52,6 @@ class ViewfinderGridView(context: Context) : View(context) {
                 canvas.drawLine(w * 2f / 3f, 0f, w * 2f / 3f, h, gridPaint)
                 canvas.drawLine(0f, h / 3f, w, h / 3f, gridPaint)
                 canvas.drawLine(0f, h * 2f / 3f, w, h * 2f / 3f, gridPaint)
-                val mx = w * 0.05f
-                val my = h * 0.05f
-                canvas.drawRect(mx, my, w - mx, h - my, gridPaint)
             }
             GuideMode.CINEMA_239 -> {
                 val targetH = w / 2.39f
