@@ -59,6 +59,18 @@ void TallyEngine::transition_stop_cb(void* param, calldata_t*) {
     self->refresh();
 }
 
+namespace {
+bool is_obs_transition_running(obs_source_t* trans) {
+    if (!trans) return false;
+#if defined(LIBOBS_API_MAJOR_VER) && LIBOBS_API_MAJOR_VER >= 31
+    return obs_transition_is_active(trans);
+#else
+    const float t = obs_transition_get_time(trans);
+    return (t > 0.0f && t < 1.0f);
+#endif
+}
+} // namespace
+
 void TallyEngine::on_frontend_event(enum obs_frontend_event event) {
     switch (event) {
         case OBS_FRONTEND_EVENT_SCENE_CHANGED: {
@@ -66,7 +78,7 @@ void TallyEngine::on_frontend_event(enum obs_frontend_event event) {
             // camera LIVE if active transition is running until transition_stop (#7).
             if (!obs_frontend_preview_program_mode_active()) {
                 obs_source_t* trans = obs_frontend_get_current_transition();
-                const bool is_running = trans ? obs_transition_is_active(trans) : false;
+                const bool is_running = is_obs_transition_running(trans);
                 if (trans) obs_source_release(trans);
                 if (is_running) {
                     std::lock_guard<std::mutex> lk(mu_);
@@ -151,7 +163,7 @@ void TallyEngine::attach_transition_signals() {
         signal_handler_connect(sh, "transition_stop", transition_stop_cb, this);
     }
     hooked_transition_ = trans; // retains reference from obs_frontend_get_current_transition
-    const bool active = obs_transition_is_active(trans);
+    const bool active = is_obs_transition_running(trans);
     std::lock_guard<std::mutex> lk(mu_);
     transition_active_ = active;
     if (!active) outgoing_program_sources_.clear();
