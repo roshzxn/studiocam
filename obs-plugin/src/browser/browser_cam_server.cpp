@@ -347,7 +347,7 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
   "short_name": "StudioCam",
   "start_url": "/",
   "display": "fullscreen",
-  "orientation": "landscape",
+  "orientation": "any",
   "background_color": "#000000",
   "theme_color": "#06080d",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]

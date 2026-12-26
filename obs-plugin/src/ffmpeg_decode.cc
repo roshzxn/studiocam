@@ -385,6 +385,10 @@ bool FFMpegDecoder::decode_video(struct obs_source_frame2* obs_frame, DataPacket
 		ret = avcodec_receive_frame(decoder, out_frame);
 		if (ret == 0) goto GOT_FRAME;
 	}
+	if (ret < 0 && ret != AVERROR(EAGAIN)) {
+		avcodec_flush_buffers(decoder);
+		return false;
+	}
 
 	return ret == AVERROR(EAGAIN);
 

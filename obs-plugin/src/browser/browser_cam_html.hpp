@@ -202,6 +202,7 @@ inline const char* studiocam_browser_html() {
         <button class="pill hud-item" onclick="toggleDim(true)">DIM</button>
       </div>
       <div class="top-pinned">
+        <button id="rotPill" class="pill hud-item" title="Rotate Camera Orientation" onclick="cycleManualRotate()">⟳ 0°</button>
         <button class="pill active hud-item" title="Open Browser Controller" onclick="location.href='/controller'">🎛 CTRL</button>
         <button id="fullBtn" class="pill active hud-item" title="Fullscreen (Hide Search Bar)" onclick="toggleFullscreenBarless()">⛶ FULL</button>
         <button class="pill gold hud-item" onclick="togglePro()">⚙ PRO</button>
@@ -257,6 +258,11 @@ inline const char* studiocam_browser_html() {
     <button class="rail-btn on" id="btnFill" onclick="setFit(false)">FULL FILL</button>
     <button class="rail-btn" id="btnFit" onclick="setFit(true)">16:9 FIT</button>
     <button class="rail-btn on" id="btnCodecAuto" onclick="toggleEncoderMode()">H.264 / AUTO</button>
+  </div>
+  <div class="row-wrap">
+    <button class="rail-btn on" id="btnOrientAuto" onclick="setOrientPref('auto')">ORIENT: AUTO</button>
+    <button class="rail-btn" id="btnOrientLand" onclick="setOrientPref('landscape')">LOCK LANDSCAPE</button>
+    <button class="rail-btn" id="btnOrientPort" onclick="setOrientPref('portrait')">LOCK PORTRAIT</button>
   </div>
 
   <div class="sec-title">ZOOM & QUALITY</div>
@@ -315,6 +321,10 @@ inline const char* studiocam_browser_html() {
   let wakeLock = null;
   let reqW = 1920, reqH = 1080;
   let targetFps = parseInt(localStorage.getItem('sc_target_fps') || '60', 10) || 60;
+  let orientPref = localStorage.getItem('sc_orient_pref') || 'auto'; // 'auto' | 'landscape' | 'portrait'
+  let manualRotateDeg = parseInt(localStorage.getItem('sc_rotate_deg') || '0', 10) || 0;
+  let orientSyncBusy = false;
+  let orientDebounceTimer = null;
   window.jpegQuality = 0.74;
   let currentDeviceId = localStorage.getItem('sc_browser_dev_id') || ('browser-' + Math.random().toString(36).slice(2, 10));
   localStorage.setItem('sc_browser_dev_id', currentDeviceId);
@@ -440,12 +450,111 @@ inline const char* studiocam_browser_html() {
     });
   }
 
+  function isScreenLandscape() {
+    if (screen.orientation && screen.orientation.type) {
+      return screen.orientation.type.startsWith('landscape');
+    }
+    if (typeof window.orientation === 'number') {
+      return Math.abs(window.orientation) === 90;
+    }
+    return window.innerWidth >= window.innerHeight;
+  }
+
+  function getOrientationTarget() {
+    const wantLandscape = (orientPref === 'landscape') || (orientPref === 'auto' && isScreenLandscape());
+    const hi = Math.max(reqW, reqH), lo = Math.min(reqW, reqH);
+    const wantW = wantLandscape ? hi : lo;
+    const wantH = wantLandscape ? lo : hi;
+    return { wantLandscape, wantW, wantH, aspect: wantW / wantH };
+  }
+
+  function updateVideoTransform() {
+    const parts = [];
+    if (manualRotateDeg) parts.push('rotate(' + manualRotateDeg + 'deg)');
+    if (currentZoom > 1.01) parts.push('scale(' + currentZoom + ')');
+    vf.style.transform = parts.join(' ');
+    const rp = document.getElementById('rotPill');
+    if (rp) {
+      rp.textContent = '⟳ ' + manualRotateDeg + '°';
+      rp.classList.toggle('gold', manualRotateDeg !== 0);
+    }
+  }
+
+  window.cycleManualRotate = () => {
+    manualRotateDeg = (manualRotateDeg + 90) % 360;
+    localStorage.setItem('sc_rotate_deg', String(manualRotateDeg));
+    closeHwEncoder();
+    forceKeyframeNext = true;
+    updateVideoTransform();
+  };
+
+  window.setOrientPref = async (pref) => {
+    orientPref = pref;
+    localStorage.setItem('sc_orient_pref', pref);
+    document.getElementById('btnOrientAuto').classList.toggle('on', pref === 'auto');
+    document.getElementById('btnOrientLand').classList.toggle('on', pref === 'landscape');
+    document.getElementById('btnOrientPort').classList.toggle('on', pref === 'portrait');
+    await syncOrientationWithStream(true);
+  };
+
+  async function syncOrientationWithStream(forceRestartIfMismatch) {
+    if (paused || !stream || orientSyncBusy) return;
+    const { wantLandscape, wantW, wantH, aspect } = getOrientationTarget();
+    const vw = vf.videoWidth || 0, vh = vf.videoHeight || 0;
+    if (vw > 0 && vh > 0 && (vw > vh) === wantLandscape) return;
+
+    orientSyncBusy = true;
+    try {
+      const track = stream.getVideoTracks()[0];
+      if (track && track.applyConstraints) {
+        await track.applyConstraints({
+          width: { ideal: wantW },
+          height: { ideal: wantH },
+          aspectRatio: { ideal: aspect },
+          frameRate: { ideal: targetFps }
+        }).catch(() => {});
+      }
+      await new Promise(r => setTimeout(r, 240));
+      const nw = vf.videoWidth || 0, nh = vf.videoHeight || 0;
+      if (nw > 0 && nh > 0 && (nw > nh) !== wantLandscape && forceRestartIfMismatch !== false) {
+        // Mobile Chrome/Safari often locks capture orientation until getUserMedia restarts
+        await startCameraStream().catch(() => {});
+      }
+      closeHwEncoder();
+      forceKeyframeNext = true;
+    } finally {
+      orientSyncBusy = false;
+    }
+  }
+
+  function scheduleOrientationSync() {
+    clearTimeout(orientDebounceTimer);
+    orientDebounceTimer = setTimeout(() => {
+      drawGrid();
+      syncOrientationWithStream(true);
+    }, 180);
+  }
+  if (screen.orientation && screen.orientation.addEventListener) {
+    screen.orientation.addEventListener('change', scheduleOrientationSync);
+  }
+  window.addEventListener('orientationchange', scheduleOrientationSync);
+  window.addEventListener('resize', scheduleOrientationSync);
+  vf.addEventListener('resize', () => {
+    closeHwEncoder();
+    forceKeyframeNext = true;
+    drawGrid();
+  });
+  vf.addEventListener('loadedmetadata', () => {
+    setTimeout(() => syncOrientationWithStream(true), 120);
+  });
+
   async function startCameraStream() {
     stopCameraStream();
     if (paused) return;
+    const { wantW, wantH, aspect } = getOrientationTarget();
     const videoConstraints = selectedVideoDeviceId
-      ? { deviceId: { exact: selectedVideoDeviceId }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps } }
-      : { facingMode: { ideal: 'environment' }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps } };
+      ? { deviceId: { exact: selectedVideoDeviceId }, width: { ideal: wantW }, height: { ideal: wantH }, aspectRatio: { ideal: aspect }, frameRate: { ideal: targetFps } }
+      : { facingMode: { ideal: 'environment' }, width: { ideal: wantW }, height: { ideal: wantH }, aspectRatio: { ideal: aspect }, frameRate: { ideal: targetFps } };
     stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
     vf.srcObject = stream;
     await vf.play().catch(() => {});
@@ -453,6 +562,7 @@ inline const char* studiocam_browser_html() {
     if (track) selectedVideoDeviceId = track.getSettings().deviceId || selectedVideoDeviceId;
     await populateCameraChoices();
     forceKeyframeNext = true;
+    updateVideoTransform();
     scheduleFramePump();
   }
 
@@ -748,7 +858,10 @@ inline const char* studiocam_browser_html() {
     }
 
     const vw = vf.videoWidth, vh = vf.videoHeight;
-    const encW = vw & ~1, encH = vh & ~1;
+    const swapDims = (manualRotateDeg % 180) !== 0;
+    const rawW = swapDims ? vh : vw;
+    const rawH = swapDims ? vw : vh;
+    const encW = rawW & ~1, encH = rawH & ~1;
     if (encW < 2 || encH < 2) return;
 
     if (preferWebCodecs && typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined') {
@@ -757,12 +870,18 @@ inline const char* studiocam_browser_html() {
         if (enc.encodeQueueSize > 2) return;
         lastSendTs = nowTs;
         let vframe = null;
-        if (vw === encW && vh === encH) {
+        if (!manualRotateDeg && vw === encW && vh === encH) {
           // 100% Zero-copy direct GPU VideoFrame from <video> at native even resolution
           vframe = new VideoFrame(vf, { timestamp: Math.floor(performance.now() * 1000) });
         } else {
           if (capCanvas.width !== encW || capCanvas.height !== encH) { capCanvas.width = encW; capCanvas.height = encH; }
-          capCtx.drawImage(vf, 0, 0, vw, vh, 0, 0, encW, encH);
+          capCtx.save();
+          capCtx.translate(encW / 2, encH / 2);
+          if (manualRotateDeg) capCtx.rotate(manualRotateDeg * Math.PI / 180);
+          const drawW = swapDims ? encH : encW;
+          const drawH = swapDims ? encW : encH;
+          capCtx.drawImage(vf, -drawW / 2, -drawH / 2, drawW, drawH);
+          capCtx.restore();
           vframe = new VideoFrame(capCanvas, { timestamp: Math.floor(performance.now() * 1000) });
         }
         const isKey = forceKeyframeNext || (hwFrameCount % targetFps === 0);
@@ -823,7 +942,9 @@ inline const char* studiocam_browser_html() {
     const fps = fpsCount; fpsCount = 0;
     const kbps = Math.round((bytesSentSec * 8) / 1000); bytesSentSec = 0;
     if (ws && ws.readyState === 1) {
-      statsPill.textContent = '● OBS LIVE • ' + reqH + 'p•' + fps + 'f•' + activeCodecName + '•' + kbps + 'k • ' + batteryPct + '%';
+      const curW = (manualRotateDeg % 180 !== 0) ? (vf.videoHeight || reqH) : (vf.videoWidth || reqW);
+      const curH = (manualRotateDeg % 180 !== 0) ? (vf.videoWidth || reqW) : (vf.videoHeight || reqH);
+      statsPill.textContent = '● ' + curW + 'x' + curH + '•' + fps + 'f•' + activeCodecName + '•' + kbps + 'k • ' + batteryPct + '%';
       statsPill.style.color = '#10b981';
       ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
       if (lastRxMs && Date.now() - lastRxMs > 6500) {
@@ -923,8 +1044,10 @@ inline const char* studiocam_browser_html() {
       } else if (el.webkitRequestFullscreen) {
         el.webkitRequestFullscreen();
       }
-      if (screen.orientation && screen.orientation.lock) {
+      if (orientPref === 'landscape' && screen.orientation && screen.orientation.lock) {
         screen.orientation.lock('landscape').catch(() => {});
+      } else if (orientPref === 'auto' && screen.orientation && screen.orientation.unlock) {
+        try { screen.orientation.unlock(); } catch (_) {}
       }
     } catch (_) {
       if (isSafari) document.getElementById('iosFsModal').classList.remove('hidden');
@@ -982,7 +1105,7 @@ inline const char* studiocam_browser_html() {
       track.applyConstraints({ advanced: [{ zoom: clamped }] }).catch(() => {});
     } else {
       currentZoom = Math.max(1.0, Math.min(6.0, z));
-      vf.style.transform = currentZoom > 1.01 ? ('scale(' + currentZoom + ')') : '';
+      updateVideoTransform();
     }
     document.getElementById('zoomLbl').textContent = currentZoom.toFixed(1) + 'x';
     document.getElementById('zoomSlider').value = Math.round(currentZoom * 10);
@@ -1134,6 +1257,13 @@ inline const char* studiocam_browser_html() {
     connectWs();
     togglePro(false);
   };
+
+  document.getElementById('btn30').classList.toggle('on', targetFps === 30);
+  document.getElementById('btn60').classList.toggle('on', targetFps === 60);
+  document.getElementById('btnOrientAuto').classList.toggle('on', orientPref === 'auto');
+  document.getElementById('btnOrientLand').classList.toggle('on', orientPref === 'landscape');
+  document.getElementById('btnOrientPort').classList.toggle('on', orientPref === 'portrait');
+  updateVideoTransform();
 
   bootCameraAndLink(false);
 })();
