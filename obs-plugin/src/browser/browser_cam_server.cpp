@@ -176,6 +176,7 @@ bool BrowserCamServer::start(uint16_t http_port, uint16_t https_port) {
 }
 
 void BrowserCamServer::stop() {
+    IntercomEngine::instance().set_browser_relay(nullptr);
     std::vector<QTcpSocket*> socks;
     for (auto& kv : sessions_) {
         if (kv.first) socks.push_back(kv.first);
@@ -324,6 +325,50 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
         const QByteArray resp =
             "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: " +
             QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
+        s.sock->write(resp);
+        s.sock->flush();
+        close_conn = true;
+        return;
+    }
+
+    if (req_line.startsWith("GET /manifest.webmanifest ")) {
+        const QByteArray manifest = R"JSON({
+  "name": "StudioCam Camera",
+  "short_name": "StudioCam",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#000000",
+  "theme_color": "#06080d",
+  "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
+})JSON";
+        const QByteArray resp =
+            "HTTP/1.1 200 OK\r\nContent-Type: application/manifest+json; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: " +
+            QByteArray::number(manifest.size()) + "\r\nConnection: close\r\n\r\n" + manifest;
+        s.sock->write(resp);
+        s.sock->flush();
+        close_conn = true;
+        return;
+    }
+
+    if (req_line.startsWith("GET /icon.svg ")) {
+        const QByteArray svg = R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#090c12"/><circle cx="64" cy="64" r="40" fill="none" stroke="#ef4444" stroke-width="10"/><circle cx="64" cy="64" r="16" fill="#38bdf8"/></svg>)SVG";
+        const QByteArray resp =
+            "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nCache-Control: public, max-age=3600\r\nContent-Length: " +
+            QByteArray::number(svg.size()) + "\r\nConnection: close\r\n\r\n" + svg;
+        s.sock->write(resp);
+        s.sock->flush();
+        close_conn = true;
+        return;
+    }
+
+    if (req_line.startsWith("GET /cert.pem ")) {
+        QByteArray pem;
+        if (!cert_.isNull()) pem = cert_.toPem();
+        const QByteArray resp = pem.isEmpty()
+            ? QByteArray("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            : ("HTTP/1.1 200 OK\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"studiocam-local.pem\"\r\nContent-Length: " +
+               QByteArray::number(pem.size()) + "\r\nConnection: close\r\n\r\n" + pem);
         s.sock->write(resp);
         s.sock->flush();
         close_conn = true;

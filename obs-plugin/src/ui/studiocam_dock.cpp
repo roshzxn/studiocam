@@ -1,5 +1,6 @@
 #include "studiocam_dock.hpp"
 #include "../browser/browser_cam_server.hpp"
+#include "../browser/mini_qr.hpp"
 #include "../effects/studiocam_filter.hpp"
 #include "../hub/camera_hub.hpp"
 #include "../hub/tally_engine.hpp"
@@ -9,6 +10,7 @@
 #include <QAudioDevice>
 #include <QClipboard>
 #include <QDesktopServices>
+#include <QDialog>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -16,6 +18,8 @@
 #include <QJsonObject>
 #include <QMediaDevices>
 #include <QNetworkInterface>
+#include <QPainter>
+#include <QPixmap>
 #include <QScrollArea>
 #include <QTimer>
 #include <QUrl>
@@ -230,9 +234,57 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     connect(web_open_btn, &QPushButton::clicked, this, []() {
         QDesktopServices::openUrl(QUrl(QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port())));
     });
+    auto* web_qr_btn = new QPushButton("📱 QR", cam_sec);
+    web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
+    web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
+    connect(web_qr_btn, &QPushButton::clicked, this, [this]() {
+        const QString lan = detectPrimaryLanIp();
+        const QString pin = QString::fromStdString(CameraHub::instance().director_pin());
+        const QString url = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2/#pin=%3").arg(lan).arg(BrowserCamServer::instance().https_port()).arg(pin)
+            : QString("http://%1:%2/#pin=%3").arg(lan).arg(BrowserCamServer::instance().http_port()).arg(pin);
+        const QrMatrix qr = encode_qr_l(url.toStdString());
+        if (qr.size <= 0) {
+            showAlert(AlertSeverity::Warning, "Could not encode QR for URL: " + url);
+            return;
+        }
+        auto* dlg = new QDialog(this);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->setWindowTitle("Scan to Open Browser Camera");
+        dlg->setStyleSheet("background: #0B101B; color: #F8FAFC;");
+        auto* v = new QVBoxLayout(dlg);
+        v->setContentsMargins(16, 16, 16, 16);
+        v->setSpacing(10);
+
+        const int scale = 7;
+        const int quiet = 3;
+        const int px = (qr.size + quiet * 2) * scale;
+        QPixmap pm(px, px);
+        pm.fill(Qt::white);
+        QPainter p(&pm);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::black);
+        for (int y = 0; y < qr.size; ++y) {
+            for (int x = 0; x < qr.size; ++x) {
+                if (qr.get(x, y)) p.drawRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+            }
+        }
+        auto* img_lbl = new QLabel(dlg);
+        img_lbl->setPixmap(pm);
+        img_lbl->setAlignment(Qt::AlignCenter);
+        auto* url_lbl = new QLabel(QString("URL: %1\nCert download (optional): http://%2:%3/cert.pem")
+            .arg(url, lan).arg(BrowserCamServer::instance().http_port()), dlg);
+        url_lbl->setWordWrap(true);
+        url_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        url_lbl->setStyleSheet("color: #38BDF8; font-family: monospace; font-size: 11px;");
+        v->addWidget(img_lbl);
+        v->addWidget(url_lbl);
+        dlg->show();
+    });
     web_row->addWidget(browser_url_lbl_, 1);
     web_row->addWidget(web_copy_btn);
     web_row->addWidget(web_open_btn);
+    web_row->addWidget(web_qr_btn);
     cam_sec_layout->addLayout(web_row);
 
     cards_layout_ = new QVBoxLayout();
@@ -822,7 +874,14 @@ void StudioCamDock::rebuildCameraCards() {
 }
 
 void StudioCamDock::refreshRoster() {
-    host_badge_->setText(QString("LAN %1:47471").arg(detectPrimaryLanIp()));
+    const QString lan = detectPrimaryLanIp();
+    host_badge_->setText(QString("LAN %1:47471").arg(lan));
+    if (browser_url_lbl_) {
+        const QString web_url = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
+            : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+        browser_url_lbl_->setText(QString("🌐 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
+    }
     const auto cams = CameraHub::instance().cameras();
     const auto snap = TallyEngine::instance().snapshot();
 

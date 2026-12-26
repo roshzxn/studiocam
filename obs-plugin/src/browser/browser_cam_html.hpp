@@ -10,12 +10,16 @@ inline const char* studiocam_browser_html() {
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover" />
 <meta name="apple-mobile-web-app-capable" content="yes" />
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+<meta name="mobile-web-app-capable" content="yes" />
+<meta name="theme-color" content="#06080d" />
+<link rel="manifest" href="/manifest.webmanifest" />
+<link rel="apple-touch-icon" href="/icon.svg" />
 <title>StudioCam Web Camera</title>
 <style>
   :root {
     --bg: #06080d;
-    --pill: rgba(17, 22, 34, 0.84);
-    --border: rgba(255, 255, 255, 0.18);
+    --pill: rgba(17, 22, 34, 0.86);
+    --border: rgba(255, 255, 255, 0.20);
     --cyan: #38bdf8;
     --gold: #facc15;
     --red: #ff1e2d;
@@ -28,16 +32,23 @@ inline const char* studiocam_browser_html() {
     background: #000; color: #f8fafc; font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   }
   #stage {
-    position: fixed; inset: 0; background: #000; overflow: hidden;
+    position: fixed; inset: 0; background: #000; overflow: hidden; touch-action: none;
   }
   video#vf {
     position: absolute; inset: 0; width: 100%; height: 100%;
-    object-fit: cover; background: #000;
+    object-fit: cover; background: #000; transition: transform 80ms linear;
   }
   video#vf.fit { object-fit: contain; }
   #gridCanvas {
     position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none;
   }
+  #focusReticle {
+    position: fixed; width: 64px; height: 64px; margin: -32px 0 0 -32px;
+    border: 2px solid var(--gold); border-radius: 10px; pointer-events: none;
+    z-index: 22; opacity: 0; transform: scale(1.2); transition: opacity 160ms, transform 160ms;
+    box-shadow: 0 0 12px rgba(250, 204, 21, 0.45);
+  }
+  #focusReticle.show { opacity: 1; transform: scale(1); }
   #tallyFrame {
     position: fixed; inset: 0; pointer-events: none; z-index: 20;
     border: 3px solid #2a2f3a; border-radius: 12px; transition: border-color 120ms ease;
@@ -48,44 +59,51 @@ inline const char* studiocam_browser_html() {
 
   #hud {
     position: fixed; inset: 0; z-index: 30; pointer-events: none;
-    padding: max(env(safe-area-inset-top), 10px) max(env(safe-area-inset-right), 12px)
-             max(env(safe-area-inset-bottom), 10px) max(env(safe-area-inset-left), 12px);
+    padding: max(env(safe-area-inset-top), 8px) max(env(safe-area-inset-right), 10px)
+             max(env(safe-area-inset-bottom), 8px) max(env(safe-area-inset-left), 10px);
     display: flex; flex-direction: column; justify-content: space-between;
   }
   #hud.clean .hud-item { opacity: 0; pointer-events: none; }
   .hud-item { pointer-events: auto; }
   .top-bar {
-    display: flex; align-items: center; gap: 6px; flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none;
+    display: flex; align-items: center; gap: 5px; width: 100%;
   }
-  .top-bar::-webkit-scrollbar { display: none; }
-  .spacer { flex: 1; min-width: 6px; }
+  .top-scroll {
+    display: flex; align-items: center; gap: 5px; flex: 1; min-width: 0;
+    overflow-x: auto; scrollbar-width: none;
+  }
+  .top-scroll::-webkit-scrollbar { display: none; }
+  .top-pinned {
+    display: flex; align-items: center; gap: 5px; flex-shrink: 0;
+  }
   .pill {
     border: 1px solid var(--border); background: var(--pill); color: #fff;
-    border-radius: 999px; padding: 6px 10px; font-size: 11px; font-weight: 800;
-    white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    border-radius: 999px; padding: 6px 9px; font-size: 11px; font-weight: 800;
+    white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
   }
-  .pill.active { background: rgba(14,27,46,.9); color: var(--cyan); border-color: var(--cyan); }
-  .pill.gold { background: rgba(30,41,59,.92); color: var(--gold); border-color: var(--gold); }
+  .pill.hidden { display: none; }
+  .pill.active { background: rgba(14,27,46,.92); color: var(--cyan); border-color: var(--cyan); }
+  .pill.gold { background: rgba(30,41,59,.94); color: var(--gold); border-color: var(--gold); }
   .pill.live { background: var(--red); border-color: #fca5a5; color: #fff; }
   .pill.pvw { background: var(--green); border-color: #86efac; color: #000; }
   .pill.lost { background: #b45309; border-color: #fcd34d; color: #fff; }
   .pill.green { background: rgba(16,185,129,.92); border-color: #6ee7b7; color: #000; }
   .pill.warn { background: rgba(245,158,11,.92); border-color: #fde68a; color: #000; }
-  .pill.red { background: rgba(239,68,68,.95); border-color: #fca5a5; color: #fff; }
 
   .mid-row {
-    flex: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 10px; padding: 8px 0;
+    flex: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; padding: 6px 0;
   }
   .rail {
-    background: rgba(10, 14, 22, 0.72); border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(10, 14, 22, 0.74); border: 1px solid rgba(255,255,255,0.14);
     border-radius: 16px; padding: 6px; display: flex; flex-direction: column; gap: 6px;
   }
   .rail.hidden { display: none; }
   .rail-btn {
     border: 1px solid rgba(255,255,255,0.18); background: #161e2e; color: #fff;
-    border-radius: 999px; padding: 8px 10px; font-size: 11px; font-weight: 800; cursor: pointer;
-    min-width: 58px; text-align: center; touch-action: none;
+    border-radius: 999px; padding: 7px 10px; font-size: 11px; font-weight: 800; cursor: pointer;
+    min-width: 56px; text-align: center; touch-action: none;
   }
+  .rail-btn.hidden { display: none; }
   .rail-btn.on { background: var(--gold); color: #000; border-color: #fde047; }
   .rail-btn.blue { background: #1d4ed8; border-color: #60a5fa; }
   .rail-btn.orange { background: #c2410c; border-color: #fb923c; }
@@ -93,10 +111,11 @@ inline const char* studiocam_browser_html() {
   .rail-btn.green { background: #10b981; color: #000; border-color: #6ee7b7; }
 
   .vu-wrap { width: 100%; height: 6px; background: #0f172a; border-radius: 4px; overflow: hidden; }
-  .vu-bar { width: 0%; height: 100%; background: #10b981; transition: width 50ms linear; }
+  .vu-wrap.hidden { display: none; }
+  .vu-bar { width: 0%; height: 100%; background: #10b981; transition: width 40ms linear; }
 
   #sceneBar {
-    display: flex; align-items: center; gap: 6px; max-width: 65vw; overflow-x: auto;
+    display: flex; align-items: center; gap: 6px; max-width: 62vw; overflow-x: auto;
     background: rgba(10,14,22,.82); border: 1px solid rgba(255,255,255,.15);
     border-radius: 999px; padding: 5px 10px; scrollbar-width: none;
   }
@@ -104,22 +123,22 @@ inline const char* studiocam_browser_html() {
 
   #cueBanner {
     display: none; align-self: center; align-items: center; gap: 10px;
-    background: var(--gold); color: #000; font-weight: 900; padding: 8px 14px;
+    background: var(--gold); color: #000; font-weight: 900; padding: 7px 14px;
     border-radius: 12px; margin-top: 6px; pointer-events: auto;
   }
   #cueBanner.show { display: inline-flex; }
 
-  #pauseOverlay, #pairModal {
+  #pauseOverlay, #pairModal, #iosFsModal {
     position: fixed; inset: 0; z-index: 40; display: flex; align-items: center; justify-content: center;
     background: rgba(5, 7, 12, 0.94); padding: 20px;
   }
   #pauseOverlay { z-index: 25; display: none; }
   #pauseOverlay.show { display: flex; }
-  #pairModal.hidden { display: none; }
+  #pairModal.hidden, #iosFsModal.hidden { display: none; }
   .card {
     width: min(400px, 100%); background: #0d131f; border: 1px solid #263248;
     border-radius: 18px; padding: 20px; display: flex; flex-direction: column; gap: 12px;
-    box-shadow: 0 20px 50px rgba(0,0,0,.6);
+    box-shadow: 0 20px 50px rgba(0,0,0,.65);
   }
   .card h2 { margin: 0; font-size: 16px; color: #f8fafc; }
   .card p { margin: 0; font-size: 12px; color: #94a3b8; line-height: 1.45; }
@@ -133,8 +152,8 @@ inline const char* studiocam_browser_html() {
     background: #1d4ed8; color: #fff; font-weight: 800; font-size: 13px; cursor: pointer;
   }
   #proDrawer {
-    position: fixed; right: 12px; top: 54px; bottom: 12px; width: min(320px, 86vw);
-    z-index: 38; background: rgba(12,16,24,0.95); border: 1px solid #334155;
+    position: fixed; right: 10px; top: 50px; bottom: 10px; width: min(330px, 88vw);
+    z-index: 38; background: rgba(12,16,24,0.96); border: 1px solid #334155;
     border-radius: 16px; padding: 14px; overflow-y: auto; display: none; flex-direction: column; gap: 10px;
   }
   #proDrawer.open { display: flex; }
@@ -150,6 +169,7 @@ inline const char* studiocam_browser_html() {
   <video id="vf" autoplay playsinline muted></video>
   <canvas id="gridCanvas"></canvas>
 </div>
+<div id="focusReticle"></div>
 <div id="tallyFrame"></div>
 
 <div id="pauseOverlay">
@@ -167,21 +187,24 @@ inline const char* studiocam_browser_html() {
 <div id="hud">
   <div>
     <div class="top-bar">
-      <svg class="hud-item" width="22" height="22" viewBox="0 0 64 64" style="flex-shrink:0;">
-        <circle cx="32" cy="32" r="26" fill="none" stroke="#ef4444" stroke-width="6"/>
-        <circle cx="32" cy="32" r="10" fill="#38bdf8"/>
-      </svg>
-      <button id="tallyPill" class="pill hud-item" onclick="openPairModal()">STANDBY</button>
-      <button id="statsPill" class="pill hud-item" onclick="openPairModal()">● CONNECTING • --fps</button>
-      <div class="spacer"></div>
-      <button id="ifbPill" class="pill warn hud-item" onclick="toggleAudioMonitor()">🔇 MUTED</button>
-      <button id="lensToggleBtn" class="pill active hud-item" onclick="toggleHudPart('lens')">LENS</button>
-      <button id="toolsToggleBtn" class="pill active hud-item" onclick="toggleHudPart('tools')">TOOLS</button>
-      <button id="scenesToggleBtn" class="pill active hud-item" onclick="toggleHudPart('scenes')">SCENES</button>
-      <button class="pill hud-item" onclick="setCleanMode(true)">CLEAN</button>
-      <button class="pill hud-item" onclick="toggleFull()">FULL</button>
-      <button class="pill hud-item" onclick="toggleDim(true)">DIM</button>
-      <button class="pill gold hud-item" onclick="togglePro()">⚙ PRO</button>
+      <div class="top-scroll">
+        <svg class="hud-item" width="22" height="22" viewBox="0 0 64 64" style="flex-shrink:0;">
+          <circle cx="32" cy="32" r="26" fill="none" stroke="#ef4444" stroke-width="6"/>
+          <circle cx="32" cy="32" r="10" fill="#38bdf8"/>
+        </svg>
+        <button id="tallyPill" class="pill hud-item" onclick="openPairModal()">STANDBY</button>
+        <button id="statsPill" class="pill hud-item" onclick="openPairModal()">● CONNECTING • --fps</button>
+        <button id="ifbPill" class="pill warn hud-item" onclick="toggleAudioMonitor()">🔇 MUTED</button>
+        <button id="lensToggleBtn" class="pill active hud-item" onclick="toggleHudPart('lens')">LENS</button>
+        <button id="toolsToggleBtn" class="pill active hud-item" onclick="toggleHudPart('tools')">TOOLS</button>
+        <button id="scenesToggleBtn" class="pill active hud-item" onclick="toggleHudPart('scenes')">SCENES</button>
+        <button class="pill hud-item" onclick="setCleanMode(true)">CLEAN</button>
+        <button class="pill hud-item" onclick="toggleDim(true)">DIM</button>
+      </div>
+      <div class="top-pinned">
+        <button id="fullBtn" class="pill active hud-item" title="Fullscreen (Hide Search Bar)" onclick="toggleFullscreenBarless()">⛶ FULL</button>
+        <button class="pill gold hud-item" onclick="togglePro()">⚙ PRO</button>
+      </div>
     </div>
     <div style="display:flex;justify-content:center;">
       <div id="cueBanner">
@@ -204,9 +227,9 @@ inline const char* studiocam_browser_html() {
     <div id="toolsRail" class="rail hud-item">
       <button class="rail-btn" id="gridBtn" onclick="cycleGrid()">GRID</button>
       <button class="rail-btn" id="pauseBtn" onclick="togglePause()">⏸ PAUSE</button>
-      <button class="rail-btn blue" onclick="sendCueAck()">👍 COPY</button>
+      <button class="rail-btn blue" id="copyBtn" onclick="sendCueAck()">👍 COPY</button>
       <button class="rail-btn orange" id="pttBtn">🎙 PTT</button>
-      <div class="vu-wrap"><div class="vu-bar" id="vuBar"></div></div>
+      <div class="vu-wrap" id="vuWrap"><div class="vu-bar" id="vuBar"></div></div>
     </div>
   </div>
 </div>
@@ -221,33 +244,46 @@ inline const char* studiocam_browser_html() {
   <select id="camSelect" class="field" style="font-size:12px;"></select>
   <button class="primary-btn" onclick="applyProConnect()">Reconnect & Apply Camera</button>
 
-  <div class="sec-title">VIDEO FORMAT</div>
+  <div class="sec-title">VIDEO ENCODING & FPS</div>
   <div class="row-wrap">
     <button class="rail-btn on" id="btn1080" onclick="setRes(1920,1080)">1080p</button>
     <button class="rail-btn" id="btn720" onclick="setRes(1280,720)">720p</button>
     <button class="rail-btn on" id="btn30" onclick="setFps(30)">30 FPS</button>
-    <button class="rail-btn" id="btn20" onclick="setFps(20)">20 FPS</button>
+    <button class="rail-btn" id="btn60" onclick="setFps(60)">60 FPS</button>
   </div>
   <div class="row-wrap">
     <button class="rail-btn on" id="btnFill" onclick="setFit(false)">FULL FILL</button>
     <button class="rail-btn" id="btnFit" onclick="setFit(true)">16:9 FIT</button>
+    <button class="rail-btn on" id="btnCodecAuto" onclick="toggleEncoderMode()">H.264 / AUTO</button>
   </div>
 
   <div class="sec-title">ZOOM & QUALITY</div>
   <label style="font-size:11px;color:#cbd5e1;">Zoom: <span id="zoomLbl">1.0x</span></label>
-  <input type="range" id="zoomSlider" min="10" max="40" value="10" oninput="setZoom(this.value/10)" />
-  <label style="font-size:11px;color:#cbd5e1;">JPEG Quality: <span id="qLbl">78%</span></label>
-  <input type="range" id="qSlider" min="45" max="95" value="78" oninput="jpegQuality=this.value/100;document.getElementById('qLbl').textContent=this.value+'%'" />
+  <input type="range" id="zoomSlider" min="10" max="60" value="10" oninput="setZoom(this.value/10)" />
+  <label style="font-size:11px;color:#cbd5e1;">Fallback JPEG Quality: <span id="qLbl">74%</span></label>
+  <input type="range" id="qSlider" min="45" max="95" value="74" oninput="jpegQuality=this.value/100;document.getElementById('qLbl').textContent=this.value+'%'" />
+
+  <div class="sec-title">CUSTOMIZE HUD (TAP TO HIDE / SHOW)</div>
+  <div class="row-wrap" id="customizeRow"></div>
 </div>
 
 <div id="pairModal">
   <div class="card">
     <h2>StudioCam Browser Camera</h2>
-    <p>Pair with your OBS StudioCam Pro Console Dock using the 6-digit PIN shown inside OBS.</p>
+    <p>Pair with OBS StudioCam Pro Console Dock using the 6-digit PIN shown inside OBS.</p>
     <input id="camNameInput" class="field" placeholder="Camera Name (e.g. Safari Cam)" />
     <input id="pinInput" class="field" inputmode="numeric" placeholder="Enter OBS Dock Pairing PIN" />
     <div id="pairErr" class="err"></div>
     <button class="primary-btn" onclick="startFromModal()">Pair & Start Camera</button>
+  </div>
+</div>
+
+<div id="iosFsModal" class="hidden">
+  <div class="card">
+    <h2>Hide Search Bar on iPhone Safari</h2>
+    <p>Apple blocks standard web fullscreen on iPhone tabs. To run StudioCam 100% barless like a native app:</p>
+    <p style="color:#f8fafc;">1. Tap the Safari <strong>Share (□↑)</strong> button.<br/>2. Choose <strong>Add to Home Screen</strong>.<br/>3. Open <strong>StudioCam</strong> from your Home Screen.</p>
+    <button class="primary-btn" onclick="document.getElementById('iosFsModal').classList.add('hidden')">Got It</button>
   </div>
 </div>
 
@@ -265,6 +301,8 @@ inline const char* studiocam_browser_html() {
   const cueText = document.getElementById('cueText');
   const pauseOverlay = document.getElementById('pauseOverlay');
   const vuBar = document.getElementById('vuBar');
+  const fullBtn = document.getElementById('fullBtn');
+  const reticle = document.getElementById('focusReticle');
 
   let ws = null;
   let stream = null;
@@ -272,31 +310,65 @@ inline const char* studiocam_browser_html() {
   let nextAudioTime = 0;
   let micProc = null;
   let micSource = null;
+  let micZeroGain = null;
   let wakeLock = null;
   let reqW = 1920, reqH = 1080, targetFps = 30;
-  window.jpegQuality = 0.78;
+  window.jpegQuality = 0.74;
   let currentDeviceId = localStorage.getItem('sc_browser_dev_id') || ('browser-' + Math.random().toString(36).slice(2, 10));
   localStorage.setItem('sc_browser_dev_id', currentDeviceId);
-  let camName = localStorage.getItem('sc_cam_name') || (navigator.userAgent.includes('Safari') && !navigator.userAgent.includes('Chrome') ? 'Safari Cam' : 'Chrome Cam');
+  const isSafari = /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
+  const isIosSafari = /iPhone|iPad|iPod/.test(navigator.userAgent) && isSafari;
+  let camName = localStorage.getItem('sc_cam_name') || (isSafari ? 'Safari Cam' : 'Chrome Cam');
   let pairingPin = localStorage.getItem('sc_pin') || '';
+  if (location.hash && location.hash.includes('pin=')) {
+    const m = location.hash.match(/pin=([0-9A-Za-z]+)/);
+    if (m && m[1]) {
+      pairingPin = m[1];
+      localStorage.setItem('sc_pin', pairingPin);
+      history.replaceState(null, '', location.pathname + location.search);
+    }
+  }
+
   let selectedVideoDeviceId = '';
+  let rearDevices = []; // sorted cameras when multiple rear lenses are exposed
   let paused = false;
   let torchOn = false;
-  let gridMode = 0; // 0: off, 1: 3x3, 2: 2.39:1, 3: 9:16
-  let showLens = true, showTools = true, showScenes = true;
+  let gridMode = 0;
+  let currentZoom = 1.0;
+  let showLens = localStorage.getItem('sc_hud_lens') !== '0';
+  let showTools = localStorage.getItem('sc_hud_tools') !== '0';
+  let showScenes = localStorage.getItem('sc_hud_scenes') !== '0';
+  const hudFlags = {
+    stats: localStorage.getItem('sc_hud_stats') !== '0',
+    ifb: localStorage.getItem('sc_hud_ifb') !== '0',
+    led: localStorage.getItem('sc_hud_led') !== '0',
+    grid: localStorage.getItem('sc_hud_grid') !== '0',
+    pause: localStorage.getItem('sc_hud_pause') !== '0',
+    copy: localStorage.getItem('sc_hud_copy') !== '0',
+    ptt: localStorage.getItem('sc_hud_ptt') !== '0',
+  };
   let hasScenes = false;
   let cleanMode = false;
   let audioMonitorOn = false;
   let pttActive = false;
   let icomSeq = 1;
   let lastCue = '';
-  let framesSent = 0;
   let fpsCount = 0;
-  let measuredFps = 0;
+  let bytesSentSec = 0;
+  let batteryPct = 100;
   let lastRxMs = 0;
   let everConnected = false;
   const dedupSeen = new Set();
   const dedupOrder = [];
+
+  // VideoEncoder hardware H.264 state (zero-copy high-FPS)
+  let preferWebCodecs = true;
+  let hwEncoder = null;
+  let activeEncoderCfg = '';
+  let hwFrameCount = 0;
+  let activeCodecName = 'H264';
+  let pendingJpeg = false;
+  let forceKeyframeNext = true;
 
   document.getElementById('camNameInput').value = camName;
   document.getElementById('pinInput').value = pairingPin;
@@ -315,6 +387,23 @@ inline const char* studiocam_browser_html() {
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   }
 
+  async function requestKeepAwake() {
+    if ('wakeLock' in navigator) {
+      try { wakeLock = await navigator.wakeLock.request('screen'); } catch (_) {}
+    }
+  }
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && everConnected) requestKeepAwake();
+  });
+
+  if (navigator.getBattery) {
+    navigator.getBattery().then(b => {
+      const upd = () => { batteryPct = Math.round((b.level || 1) * 100); };
+      upd();
+      b.addEventListener('levelchange', upd);
+    }).catch(() => {});
+  }
+
   window.openPairModal = () => document.getElementById('pairModal').classList.remove('hidden');
 
   window.startFromModal = async () => {
@@ -328,7 +417,7 @@ inline const char* studiocam_browser_html() {
 
     try {
       await startCameraStream();
-      if ('wakeLock' in navigator) navigator.wakeLock.request('screen').then(w => wakeLock = w).catch(() => {});
+      requestKeepAwake();
       connectWs();
     } catch (e) {
       document.getElementById('pairErr').textContent = 'Camera access failed: ' + e.message;
@@ -340,10 +429,10 @@ inline const char* studiocam_browser_html() {
     const devs = await navigator.mediaDevices.enumerateDevices();
     const cams = devs.filter(d => d.kind === 'videoinput');
     const rear = cams.filter(d => !/front|user|facetime/i.test(d.label));
-    const usable = rear.length ? rear : cams;
+    rearDevices = rear.length ? rear : cams;
     const sel = document.getElementById('camSelect');
     sel.innerHTML = '';
-    usable.forEach((d, idx) => {
+    rearDevices.forEach((d, idx) => {
       const opt = document.createElement('option');
       opt.value = d.deviceId;
       opt.textContent = d.label || ('Camera ' + (idx + 1));
@@ -356,17 +445,20 @@ inline const char* studiocam_browser_html() {
     stopCameraStream();
     if (paused) return;
     const videoConstraints = selectedVideoDeviceId
-      ? { deviceId: { exact: selectedVideoDeviceId }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps } }
-      : { facingMode: { ideal: 'environment' }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps } };
+      ? { deviceId: { exact: selectedVideoDeviceId }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps, max: targetFps } }
+      : { facingMode: { ideal: 'environment' }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps, max: targetFps } };
     stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
     vf.srcObject = stream;
     await vf.play().catch(() => {});
     const track = stream.getVideoTracks()[0];
     if (track) selectedVideoDeviceId = track.getSettings().deviceId || selectedVideoDeviceId;
     await populateCameraChoices();
+    forceKeyframeNext = true;
+    scheduleFramePump();
   }
 
   function stopCameraStream() {
+    closeHwEncoder();
     if (stream) {
       stream.getTracks().forEach(t => t.stop());
       stream = null;
@@ -384,17 +476,18 @@ inline const char* studiocam_browser_html() {
 
     ws.onopen = () => {
       lastRxMs = Date.now();
+      forceKeyframeNext = true;
       ws.send(JSON.stringify({
         type: 'hello',
         role: 'camera',
         pin: pairingPin,
         deviceId: currentDeviceId,
         name: camName,
-        os: /iPhone|iPad|Macintosh|Safari/.test(navigator.userAgent) && !/Chrome/.test(navigator.userAgent) ? 'safari' : 'browser',
+        os: isSafari ? 'safari' : 'chrome',
         transport: 'browser_ws',
         lenses: ['ultra_wide', 'wide', 'telephoto'],
-        codecs: ['mjpeg'],
-        batteryPct: 100,
+        codecs: preferWebCodecs && ('VideoEncoder' in window) ? ['h264', 'mjpeg'] : ['mjpeg'],
+        batteryPct: batteryPct,
         thermal: 'nominal',
         headsetConnected: audioMonitorOn,
         intercomMode: 'ifb_one_way'
@@ -427,6 +520,7 @@ inline const char* studiocam_browser_html() {
     switch (msg.type) {
       case 'hello_ack':
         everConnected = true;
+        forceKeyframeNext = true;
         document.getElementById('pairModal').classList.add('hidden');
         document.getElementById('pairErr').textContent = '';
         break;
@@ -466,6 +560,7 @@ inline const char* studiocam_browser_html() {
         break;
       case 'cam_set':
         if (msg.zoom) setZoom(msg.zoom);
+        if (msg.lens) switchLensMode(msg.lens === 'ultra_wide' ? 'uw' : (msg.lens === 'telephoto' ? 't' : 'w'));
         break;
     }
   }
@@ -510,7 +605,7 @@ inline const char* studiocam_browser_html() {
 
   function handleBinary(bytes) {
     if (bytes.length < 16 || bytes[0] !== 0x53 || bytes[1] !== 0x43) return;
-    if (bytes[2] !== 3 || !audioMonitorOn) return; // PacketType::IntercomOpus
+    if (bytes[2] !== 3 || !audioMonitorOn) return;
     const si = bytes.subarray(16);
     if (si.length <= 18 || si[0] !== 0x53 || si[1] !== 0x49) return;
     if ((si[3] & 0x08) === 0) return;
@@ -533,6 +628,9 @@ inline const char* studiocam_browser_html() {
     const srcNode = audioCtx.createBufferSource();
     srcNode.buffer = abuf;
     srcNode.connect(audioCtx.destination);
+    if (nextAudioTime - audioCtx.currentTime > 0.20) {
+      nextAudioTime = audioCtx.currentTime + 0.02;
+    }
     nextAudioTime = Math.max(audioCtx.currentTime, nextAudioTime);
     srcNode.start(nextAudioTime);
     nextAudioTime += abuf.duration;
@@ -550,39 +648,162 @@ inline const char* studiocam_browser_html() {
     return out;
   }
 
-  let encodingBusy = false;
-  let lastFrameAt = 0;
-  function pumpVideoFrame(now) {
-    requestAnimationFrame(pumpVideoFrame);
+  function closeHwEncoder() {
+    if (hwEncoder) {
+      try { if (hwEncoder.state !== 'closed') hwEncoder.close(); } catch (_) {}
+      hwEncoder = null;
+    }
+    activeEncoderCfg = '';
+    hwFrameCount = 0;
+  }
+
+  async function ensureHwEncoder(w, h, fps) {
+    if (!preferWebCodecs || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
+    const key = w + 'x' + h + '@' + fps;
+    if (hwEncoder && activeEncoderCfg === key && hwEncoder.state === 'configured') return hwEncoder;
+
+    closeHwEncoder();
+    const configs = [
+      { codec: 'avc1.420028', width: w, height: h, bitrate: (h >= 1080 ? 8000000 : 4500000), framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
+      { codec: 'avc1.42E01F', width: w, height: h, bitrate: (h >= 1080 ? 8000000 : 4500000), framerate: fps, latencyMode: 'realtime', avc: { format: 'annexb' } },
+    ];
+    let chosen = null;
+    for (const c of configs) {
+      try {
+        const sup = await VideoEncoder.isConfigSupported(c);
+        if (sup && sup.supported) { chosen = c; break; }
+      } catch (_) {}
+    }
+    if (!chosen) {
+      preferWebCodecs = false;
+      activeCodecName = 'MJPEG';
+      return null;
+    }
+
+    const enc = new VideoEncoder({
+      output: (chunk) => {
+        if (!ws || ws.readyState !== 1 || paused) return;
+        if (ws.bufferedAmount > 2 * 1024 * 1024 && chunk.type !== 'key') return;
+        const raw = new Uint8Array(chunk.byteLength);
+        chunk.copyTo(raw);
+        const flags = 0x01 | (chunk.type === 'key' ? 0x10 : 0x00); // FLAG_CODEC_H264 | FLAG_KEYFRAME
+        const pkt = packMediaFrame(1, flags, raw);
+        ws.send(pkt);
+        fpsCount++;
+        bytesSentSec += pkt.byteLength;
+      },
+      error: () => {
+        preferWebCodecs = false;
+        activeCodecName = 'MJPEG';
+        closeHwEncoder();
+      }
+    });
+    enc.configure(chosen);
+    hwEncoder = enc;
+    activeEncoderCfg = key;
+    activeCodecName = 'H264';
+    forceKeyframeNext = true;
+    return hwEncoder;
+  }
+
+  function compute16x9Crop(vw, vh, tw, th) {
+    const srcRatio = vw / Math.max(1, vh);
+    const dstRatio = tw / Math.max(1, th);
+    let sx = 0, sy = 0, sw = vw, sh = vh;
+    if (srcRatio > dstRatio + 0.01) {
+      sw = Math.round(vh * dstRatio);
+      sx = Math.round((vw - sw) / 2);
+    } else if (srcRatio < dstRatio - 0.01) {
+      sh = Math.round(vw / dstRatio);
+      sy = Math.round((vh - sh) / 2);
+    }
+    return { sx, sy, sw, sh };
+  }
+
+  let pumpHandle = null;
+  let lastSendTs = 0;
+  async function processOneVideoFrame(nowTs) {
     if (paused || !ws || ws.readyState !== 1 || !stream || vf.videoWidth === 0) return;
-    if (now - lastFrameAt < (1000 / targetFps) * 0.9 || encodingBusy) return;
-    if (ws.bufferedAmount > 512 * 1024) return;
-    lastFrameAt = now;
-    encodingBusy = true;
+    const minInterval = 1000 / Math.max(15, targetFps) * 0.85;
+    if (nowTs - lastSendTs < minInterval) return;
 
     const tw = reqW, th = reqH;
-    if (capCanvas.width !== tw || capCanvas.height !== th) { capCanvas.width = tw; capCanvas.height = th; }
-    capCtx.drawImage(vf, 0, 0, tw, th);
+    const enc = await ensureHwEncoder(tw, th, targetFps);
+    if (enc && enc.state === 'configured') {
+      if (enc.encodeQueueSize > 3) return;
+      lastSendTs = nowTs;
+      const vw = vf.videoWidth, vh = vf.videoHeight;
+      const ratioMatch = Math.abs((vw / Math.max(1, vh)) - (tw / th)) < 0.05 && vw === tw && vh === th;
+      let vframe = null;
+      if (ratioMatch) {
+        // Zero-copy direct GPU VideoFrame from <video>
+        vframe = new VideoFrame(vf, { timestamp: Math.floor(performance.now() * 1000) });
+      } else {
+        // Aspect-safe 16:9 center-crop into canvas -> VideoFrame
+        if (capCanvas.width !== tw || capCanvas.height !== th) { capCanvas.width = tw; capCanvas.height = th; }
+        const c = compute16x9Crop(vw, vh, tw, th);
+        capCtx.drawImage(vf, c.sx, c.sy, c.sw, c.sh, 0, 0, tw, th);
+        vframe = new VideoFrame(capCanvas, { timestamp: Math.floor(performance.now() * 1000) });
+      }
+      const isKey = forceKeyframeNext || (hwFrameCount % targetFps === 0);
+      forceKeyframeNext = false;
+      hwFrameCount++;
+      enc.encode(vframe, { keyFrame: isKey });
+      vframe.close();
+      return;
+    }
+
+    // Fallback MJPEG path (when WebCodecs H.264 is unavailable)
+    activeCodecName = 'MJPEG';
+    if (pendingJpeg || ws.bufferedAmount > 1024 * 1024) return;
+    lastSendTs = nowTs;
+    pendingJpeg = true;
+    const fallbackW = Math.min(tw, 1280), fallbackH = Math.min(th, 720);
+    if (capCanvas.width !== fallbackW || capCanvas.height !== fallbackH) {
+      capCanvas.width = fallbackW; capCanvas.height = fallbackH;
+    }
+    const c = compute16x9Crop(vf.videoWidth, vf.videoHeight, fallbackW, fallbackH);
+    capCtx.drawImage(vf, c.sx, c.sy, c.sw, c.sh, 0, 0, fallbackW, fallbackH);
     capCanvas.toBlob(async (blob) => {
       try {
         if (blob && ws && ws.readyState === 1 && !paused) {
           const ab = await blob.arrayBuffer();
-          const pkt = packMediaFrame(1, 0x03 | 0x10, new Uint8Array(ab)); // FLAG_CODEC_MJPEG + KEYFRAME
+          const pkt = packMediaFrame(1, 0x03 | 0x10, new Uint8Array(ab));
           ws.send(pkt);
           fpsCount++;
+          bytesSentSec += pkt.byteLength;
         }
       } finally {
-        encodingBusy = false;
+        pendingJpeg = false;
       }
     }, 'image/jpeg', window.jpegQuality);
   }
-  requestAnimationFrame(pumpVideoFrame);
+
+  function scheduleFramePump() {
+    if (pumpHandle) return;
+    const tick = (now) => {
+      processOneVideoFrame(now || performance.now());
+      if (vf.requestVideoFrameCallback && stream) {
+        pumpHandle = vf.requestVideoFrameCallback((t) => tick(t));
+      } else {
+        pumpHandle = requestAnimationFrame(tick);
+      }
+    };
+    if (vf.requestVideoFrameCallback) {
+      pumpHandle = vf.requestVideoFrameCallback((t) => tick(t));
+    } else {
+      pumpHandle = requestAnimationFrame(tick);
+    }
+  }
+  scheduleFramePump();
 
   setInterval(() => {
-    measuredFps = fpsCount; fpsCount = 0;
+    const fps = fpsCount; fpsCount = 0;
+    const kbps = Math.round((bytesSentSec * 8) / 1000); bytesSentSec = 0;
     if (ws && ws.readyState === 1) {
-      statsPill.textContent = '● OBS LIVE • ' + reqH + 'p•' + measuredFps + 'f';
+      statsPill.textContent = '● OBS LIVE • ' + reqH + 'p•' + fps + 'f•' + activeCodecName + '•' + kbps + 'k • ' + batteryPct + '%';
       statsPill.style.color = '#10b981';
+      ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
       if (lastRxMs && Date.now() - lastRxMs > 6500) {
         markConnectionLost();
         try { ws.close(); } catch (_) {}
@@ -590,7 +811,7 @@ inline const char* studiocam_browser_html() {
     }
   }, 1000);
 
-  // PTT Microphone (48kHz mono PCM16 -> 'S','I' wrapped in 'S','C' PacketType 3)
+  // PTT Microphone (zero-sidetone GainNode=0 -> 48kHz PCM16 <= 960B chunks)
   const pttBtn = document.getElementById('pttBtn');
   async function startPtt() {
     if (pttActive) return;
@@ -602,6 +823,8 @@ inline const char* studiocam_browser_html() {
       if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
       micSource = audioCtx.createMediaStreamSource(mstream);
       micProc = audioCtx.createScriptProcessor(1024, 1, 1);
+      micZeroGain = audioCtx.createGain();
+      micZeroGain.gain.value = 0.0;
       micProc._mstream = mstream;
       const inRate = audioCtx.sampleRate || 48000;
       micProc.onaudioprocess = (ev) => {
@@ -632,7 +855,8 @@ inline const char* studiocam_browser_html() {
         }
       };
       micSource.connect(micProc);
-      micProc.connect(audioCtx.destination);
+      micProc.connect(micZeroGain);
+      micZeroGain.connect(audioCtx.destination);
     } catch (_) { stopPtt(); }
   }
   function stopPtt() {
@@ -643,11 +867,47 @@ inline const char* studiocam_browser_html() {
       try { micProc.disconnect(); micProc._mstream?.getTracks().forEach(t => t.stop()); } catch (_) {}
       micProc = null;
     }
+    if (micZeroGain) { try { micZeroGain.disconnect(); } catch (_) {} micZeroGain = null; }
     if (micSource) { try { micSource.disconnect(); } catch (_) {} micSource = null; }
   }
   pttBtn.addEventListener('pointerdown', (e) => { e.preventDefault(); startPtt(); });
   window.addEventListener('pointerup', stopPtt);
   window.addEventListener('pointercancel', stopPtt);
+
+  // Fullscreen & Hide Search Bar for Chrome + Safari
+  function updateFullBtn() {
+    const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || navigator.standalone);
+    fullBtn.textContent = isFs ? '✕ EXIT' : '⛶ FULL';
+    fullBtn.classList.toggle('gold', isFs);
+  }
+  document.addEventListener('fullscreenchange', updateFullBtn);
+  document.addEventListener('webkitfullscreenchange', updateFullBtn);
+
+  window.toggleFullscreenBarless = async () => {
+    const el = document.documentElement;
+    const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    if (isFs) {
+      (document.exitFullscreen || document.webkitExitFullscreen)?.call(document)?.catch?.(() => {});
+      return;
+    }
+    if (isIosSafari && !navigator.standalone) {
+      window.scrollTo(0, 1);
+      document.getElementById('iosFsModal').classList.remove('hidden');
+      return;
+    }
+    try {
+      if (el.requestFullscreen) {
+        await el.requestFullscreen({ navigationUI: 'hide' });
+      } else if (el.webkitRequestFullscreen) {
+        el.webkitRequestFullscreen();
+      }
+      if (screen.orientation && screen.orientation.lock) {
+        screen.orientation.lock('landscape').catch(() => {});
+      }
+    } catch (_) {
+      if (isSafari) document.getElementById('iosFsModal').classList.remove('hidden');
+    }
+  };
 
   window.toggleAudioMonitor = () => {
     ensureAudioCtx();
@@ -655,7 +915,7 @@ inline const char* studiocam_browser_html() {
     ifbPill.className = 'pill ' + (audioMonitorOn ? 'green' : 'warn') + ' hud-item';
     ifbPill.textContent = audioMonitorOn ? '🎧 IFB' : '🔇 MUTED';
     if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'telemetry', headsetConnected: audioMonitorOn, videoPaused: paused }));
+      ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
     }
   };
 
@@ -667,7 +927,7 @@ inline const char* studiocam_browser_html() {
     pbtn.textContent = paused ? '▶ PLAY' : '⏸ PAUSE';
     if (paused) stopCameraStream(); else await startCameraStream().catch(() => {});
     if (ws && ws.readyState === 1) {
-      ws.send(JSON.stringify({ type: 'telemetry', headsetConnected: audioMonitorOn, videoPaused: paused }));
+      ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
     }
   };
 
@@ -679,18 +939,62 @@ inline const char* studiocam_browser_html() {
   window.switchLensMode = async (mode) => {
     ['lensUW','lensW','lensT'].forEach(id => document.getElementById(id).classList.remove('on'));
     document.getElementById(mode === 'uw' ? 'lensUW' : mode === 't' ? 'lensT' : 'lensW').classList.add('on');
+    if (rearDevices.length > 1) {
+      const idx = mode === 'uw' ? 0 : (mode === 't' ? rearDevices.length - 1 : Math.min(1, rearDevices.length - 1));
+      const targetId = rearDevices[idx]?.deviceId;
+      if (targetId && targetId !== selectedVideoDeviceId) {
+        selectedVideoDeviceId = targetId;
+        await startCameraStream().catch(() => {});
+        return;
+      }
+    }
     setZoom(mode === 'uw' ? 1.0 : mode === 't' ? 2.0 : 1.0);
   };
 
   window.setZoom = (z) => {
-    document.getElementById('zoomLbl').textContent = z.toFixed(1) + 'x';
     const track = stream?.getVideoTracks()[0];
-    if (track && track.getCapabilities && track.getCapabilities().zoom) {
-      track.applyConstraints({ advanced: [{ zoom: z }] }).catch(() => {});
+    const cap = track?.getCapabilities?.();
+    if (cap && cap.zoom) {
+      const clamped = Math.max(cap.zoom.min || 1, Math.min(cap.zoom.max || 6, z));
+      currentZoom = clamped;
+      track.applyConstraints({ advanced: [{ zoom: clamped }] }).catch(() => {});
     } else {
-      vf.style.transform = z > 1.01 ? ('scale(' + z + ')') : '';
+      currentZoom = Math.max(1.0, Math.min(6.0, z));
+      vf.style.transform = currentZoom > 1.01 ? ('scale(' + currentZoom + ')') : '';
     }
+    document.getElementById('zoomLbl').textContent = currentZoom.toFixed(1) + 'x';
+    document.getElementById('zoomSlider').value = Math.round(currentZoom * 10);
   };
+
+  // Pinch-to-Zoom + Tap-to-Focus reticle + Clean Mode tap-restore
+  const stage = document.getElementById('stage');
+  let pinchDist0 = 0, pinchZoom0 = 1.0;
+  stage.addEventListener('touchstart', (e) => {
+    if (e.touches.length === 2) {
+      pinchDist0 = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      pinchZoom0 = currentZoom;
+    }
+  }, { passive: true });
+  stage.addEventListener('touchmove', (e) => {
+    if (e.touches.length === 2 && pinchDist0 > 10) {
+      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      setZoom(pinchZoom0 * (d / pinchDist0));
+    }
+  }, { passive: true });
+  stage.addEventListener('click', (e) => {
+    if (cleanMode) { setCleanMode(false); return; }
+    reticle.style.left = e.clientX + 'px';
+    reticle.style.top = e.clientY + 'px';
+    reticle.classList.add('show');
+    clearTimeout(reticle._t);
+    reticle._t = setTimeout(() => reticle.classList.remove('show'), 1100);
+    const track = stream?.getVideoTracks()[0];
+    if (track?.applyConstraints) {
+      const nx = Math.max(0, Math.min(1, e.clientX / Math.max(1, window.innerWidth)));
+      const ny = Math.max(0, Math.min(1, e.clientY / Math.max(1, window.innerHeight)));
+      track.applyConstraints({ advanced: [{ focusMode: 'continuous', pointsOfInterest: [{ x: nx, y: ny }] }] }).catch(() => {});
+    }
+  });
 
   window.toggleTorch = () => {
     const track = stream?.getVideoTracks()[0];
@@ -731,24 +1035,48 @@ inline const char* studiocam_browser_html() {
     document.getElementById('lensToggleBtn').classList.toggle('active', showLens);
     document.getElementById('toolsToggleBtn').classList.toggle('active', showTools);
     document.getElementById('scenesToggleBtn').classList.toggle('active', showScenes);
+    statsPill.classList.toggle('hidden', !hudFlags.stats);
+    ifbPill.classList.toggle('hidden', !hudFlags.ifb);
+    document.getElementById('torchBtn').classList.toggle('hidden', !hudFlags.led);
+    document.getElementById('gridBtn').classList.toggle('hidden', !hudFlags.grid);
+    document.getElementById('pauseBtn').classList.toggle('hidden', !hudFlags.pause);
+    document.getElementById('copyBtn').classList.toggle('hidden', !hudFlags.copy);
+    pttBtn.classList.toggle('hidden', !hudFlags.ptt);
+    document.getElementById('vuWrap').classList.toggle('hidden', !hudFlags.ptt);
   }
+
+  function buildCustomizeChips() {
+    const row = document.getElementById('customizeRow');
+    row.innerHTML = '';
+    const defs = [['stats','STATS'],['ifb','IFB'],['led','LED'],['grid','GRID'],['pause','PAUSE'],['copy','COPY'],['ptt','PTT+VU']];
+    defs.forEach(([k, label]) => {
+      const b = document.createElement('button');
+      b.className = 'rail-btn' + (hudFlags[k] ? ' on' : '');
+      b.textContent = label;
+      b.onclick = () => {
+        hudFlags[k] = !hudFlags[k];
+        localStorage.setItem('sc_hud_' + k, hudFlags[k] ? '1' : '0');
+        b.classList.toggle('on', hudFlags[k]);
+        applyHudVis();
+      };
+      row.appendChild(b);
+    });
+  }
+  buildCustomizeChips();
+  applyHudVis();
+
   window.toggleHudPart = (p) => {
-    if (p === 'lens') showLens = !showLens;
-    if (p === 'tools') showTools = !showTools;
-    if (p === 'scenes') showScenes = !showScenes;
+    if (p === 'lens') { showLens = !showLens; localStorage.setItem('sc_hud_lens', showLens ? '1' : '0'); }
+    if (p === 'tools') { showTools = !showTools; localStorage.setItem('sc_hud_tools', showTools ? '1' : '0'); }
+    if (p === 'scenes') { showScenes = !showScenes; localStorage.setItem('sc_hud_scenes', showScenes ? '1' : '0'); }
     applyHudVis();
   };
   window.setCleanMode = (on) => { cleanMode = on; document.getElementById('hud').classList.toggle('clean', on); };
-  document.getElementById('stage').addEventListener('click', () => { if (cleanMode) setCleanMode(false); });
   window.toggleDim = (on) => document.getElementById('dimOverlay').classList.toggle('show', on);
   window.togglePro = (force) => {
     const d = document.getElementById('proDrawer');
     const next = (typeof force === 'boolean') ? force : !d.classList.contains('open');
     d.classList.toggle('open', next);
-  };
-  window.toggleFull = () => {
-    if (!document.fullscreenElement) document.documentElement.requestFullscreen?.().catch(() => {});
-    else document.exitFullscreen?.().catch(() => {});
   };
   window.setRes = async (w, h) => {
     reqW = w; reqH = h;
@@ -756,15 +1084,22 @@ inline const char* studiocam_browser_html() {
     document.getElementById('btn720').classList.toggle('on', w === 1280);
     await startCameraStream().catch(() => {});
   };
-  window.setFps = (f) => {
+  window.setFps = async (f) => {
     targetFps = f;
     document.getElementById('btn30').classList.toggle('on', f === 30);
-    document.getElementById('btn20').classList.toggle('on', f === 20);
+    document.getElementById('btn60').classList.toggle('on', f === 60);
+    await startCameraStream().catch(() => {});
   };
   window.setFit = (fit) => {
     vf.classList.toggle('fit', fit);
     document.getElementById('btnFill').classList.toggle('on', !fit);
     document.getElementById('btnFit').classList.toggle('on', fit);
+  };
+  window.toggleEncoderMode = () => {
+    preferWebCodecs = !preferWebCodecs;
+    closeHwEncoder();
+    document.getElementById('btnCodecAuto').textContent = preferWebCodecs ? 'H.264 / AUTO' : 'MJPEG ONLY';
+    document.getElementById('btnCodecAuto').classList.toggle('on', preferWebCodecs);
   };
   window.applyProConnect = async () => {
     pairingPin = document.getElementById('proPinInput').value.trim();

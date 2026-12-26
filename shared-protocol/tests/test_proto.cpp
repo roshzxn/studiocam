@@ -1,4 +1,5 @@
 #include "../include/studiocam_proto.h"
+#include "../../obs-plugin/src/browser/mini_qr.hpp"
 #include <cassert>
 #include <iostream>
 #include <vector>
@@ -50,7 +51,17 @@ int main() {
     assert((mhdr.flags & 0x0F) == FLAG_CODEC_MJPEG);
     assert(mhdr.payload_len == sizeof(fake_jpeg));
 
-    // 4. Invalid magic rejection
+    // 4. QR Matrix encoding verification
+    auto qr = encode_qr_l("https://192.168.1.50:47475/#pin=123456");
+    assert(qr.size == 29);
+    const int expected_top[29] = {
+        1,1,1,1,1,1,1, 0, 0,1,0,0,1,0,0,1,1,0,0,1,1, 0, 1,1,1,1,1,1,1
+    };
+    for (int x = 0; x < 29; ++x) {
+        assert(qr.get(x, 0) == (expected_top[x] != 0));
+    }
+
+    // 5. Invalid magic rejection
     uint8_t bad[32] = {0};
     assert(!decode_media_header(bad, sizeof(bad), hdr));
     assert(!decode_intercom_header(bad, sizeof(bad), ihdr));
