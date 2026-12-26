@@ -942,15 +942,27 @@ inline const char* studiocam_browser_html() {
 
     // Fallback MJPEG path (when WebCodecs H.264 is unavailable)
     activeCodecName = 'MJPEG';
-    if (pendingJpeg || ws.bufferedAmount > 1024 * 1024) return;
+    if (pendingJpeg || ws.bufferedAmount > 256 * 1024) return;
     lastSendTs = nowTs;
     pendingJpeg = true;
-    const fallbackW = Math.min(reqW, 1280), fallbackH = Math.min(reqH, 720);
+    const fbSwap = (effRot % 180) !== 0;
+    const fallbackW = Math.min(Math.max(reqW, reqH), 1280);
+    const fallbackH = Math.min(Math.min(reqW, reqH), 720);
     if (capCanvas.width !== fallbackW || capCanvas.height !== fallbackH) {
       capCanvas.width = fallbackW; capCanvas.height = fallbackH;
     }
-    const c = compute16x9Crop(vw, vh, fallbackW, fallbackH);
-    capCtx.drawImage(vf, c.sx, c.sy, c.sw, c.sh, 0, 0, fallbackW, fallbackH);
+    if (!effRot) {
+      const c = compute16x9Crop(vw, vh, fallbackW, fallbackH);
+      capCtx.drawImage(vf, c.sx, c.sy, c.sw, c.sh, 0, 0, fallbackW, fallbackH);
+    } else {
+      capCtx.save();
+      capCtx.translate(fallbackW / 2, fallbackH / 2);
+      capCtx.rotate(effRot * Math.PI / 180);
+      const dw = fbSwap ? fallbackH : fallbackW;
+      const dh = fbSwap ? fallbackW : fallbackH;
+      capCtx.drawImage(vf, -dw / 2, -dh / 2, dw, dh);
+      capCtx.restore();
+    }
     capCanvas.toBlob(async (blob) => {
       try {
         if (blob && ws && ws.readyState === 1 && !paused) {
@@ -1002,54 +1014,81 @@ inline const char* studiocam_browser_html() {
     }
   }, 1000);
 
-  // PTT Microphone (zero-sidetone GainNode=0 -> 48kHz PCM16 <= 960B chunks)
+  // PTT Microphone (AudioWorklet off-main-thread 48kHz PCM16 <= 960B chunks, GainNode=0)
   const pttBtn = document.getElementById('pttBtn');
+  let pttWorkletReady = false;
+  function emitCamIntercomChunk(pcmBytes, rmsLevel) {
+    if (!isPttReady()) return;
+    vuBar.style.width = Math.min(100, Math.round(rmsLevel * 220)) + '%';
+    for (let off = 0; off < pcmBytes.length; off += 960) {
+      const chunk = pcmBytes.subarray(off, Math.min(pcmBytes.length, off + 960));
+      const si = new Uint8Array(18 + chunk.length);
+      const sdv = new DataView(si.buffer);
+      si[0] = 0x53; si[1] = 0x49; si[2] = 2; si[3] = 0x01 | 0x08;
+      sdv.setUint32(4, myCamId, false);
+      sdv.setUint32(8, 0, false);
+      sdv.setUint32(12, (icomSeq++) >>> 0, false);
+      sdv.setUint16(16, chunk.length, false);
+      si.set(chunk, 18);
+      ws.send(packMediaFrame(3, 0x20, si));
+    }
+  }
+  async function ensureCamPttWorklet() {
+    if (pttWorkletReady || !audioCtx.audioWorklet) return pttWorkletReady;
+    const code = "class ScPttProc extends AudioWorkletProcessor{constructor(){super();this.s=false;this.r=sampleRate/48000;this.p=0;this.a=new Int16Array(480);this.l=0;this.q=0;this.port.onmessage=e=>{if(e.data==='stop')this.s=true};}process(i){if(this.s)return false;const x=i[0]&&i[0][0];if(!x||!x.length)return true;const n=x.length;while(this.p<n){const k=Math.floor(this.p),f=this.p-k,s0=x[k],s1=x[k+1<n?k+1:n-1],v=Math.max(-1,Math.min(1,s0+(s1-s0)*f));this.q+=v*v;this.a[this.l++]=v<0?v*32768:v*32767;if(this.l===480){const o=new Int16Array(this.a),rms=Math.sqrt(this.q/480);this.port.postMessage({buf:o.buffer,rms},[o.buffer]);this.l=0;this.q=0;}this.p+=this.r;}this.p-=n;return true;}}registerProcessor('sc-ptt-proc',ScPttProc);";
+    const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+    try { await audioCtx.audioWorklet.addModule(url); pttWorkletReady = true; }
+    finally { URL.revokeObjectURL(url); }
+    return pttWorkletReady;
+  }
   async function startPtt() {
     if (pttActive) return;
     pttActive = true;
     pttBtn.classList.remove('orange'); pttBtn.classList.add('red'); pttBtn.textContent = 'TALK...';
     ensureAudioCtx();
     try {
-      const mstream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
+      const mstream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 }, video: false });
       if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
       micSource = audioCtx.createMediaStreamSource(mstream);
-      micProc = audioCtx.createScriptProcessor(512, 1, 1);
       micZeroGain = audioCtx.createGain();
       micZeroGain.gain.value = 0.0;
-      micProc._mstream = mstream;
-      const inRate = audioCtx.sampleRate || 48000;
-      const ratio = inRate / 48000.0;
-      micProc.onaudioprocess = (ev) => {
-        if (!isPttReady()) return;
-        const input = ev.inputBuffer.getChannelData(0);
-        let peak = 0;
-        const outLen = Math.max(1, Math.floor(input.length / ratio));
-        const pcm = new Uint8Array(outLen * 2);
-        const dv = new DataView(pcm.buffer);
-        for (let i = 0; i < outLen; i++) {
-          const pos = Math.min(input.length - 1, i * ratio);
-          const idx = Math.floor(pos);
-          const frac = pos - idx;
-          const s0 = input[idx];
-          const s1 = input[Math.min(input.length - 1, idx + 1)];
-          const s = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-          peak = Math.max(peak, Math.abs(s));
-          dv.setInt16(i * 2, Math.floor(s < 0 ? s * 32768 : s * 32767), true);
-        }
-        vuBar.style.width = Math.min(100, Math.round(peak * 140)) + '%';
-        for (let off = 0; off < pcm.length; off += 960) {
-          const chunk = pcm.subarray(off, Math.min(pcm.length, off + 960));
-          const si = new Uint8Array(18 + chunk.length);
-          const sdv = new DataView(si.buffer);
-          si[0] = 0x53; si[1] = 0x49; si[2] = 2; si[3] = 0x01 | 0x08;
-          sdv.setUint32(4, myCamId, false);
-          sdv.setUint32(8, 0, false);
-          sdv.setUint32(12, (icomSeq++) >>> 0, false);
-          sdv.setUint16(16, chunk.length, false);
-          si.set(chunk, 18);
-          ws.send(packMediaFrame(3, 0x20, si));
-        }
-      };
+      let usedWorklet = false;
+      if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        try {
+          if (await ensureCamPttWorklet()) {
+            if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
+            const node = new AudioWorkletNode(audioCtx, 'sc-ptt-proc', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+            node._mstream = mstream;
+            node.port.onmessage = (ev) => {
+              if (ev.data && ev.data.buf) emitCamIntercomChunk(new Uint8Array(ev.data.buf), ev.data.rms || 0);
+            };
+            micProc = node;
+            usedWorklet = true;
+          }
+        } catch (_) { usedWorklet = false; }
+      }
+      if (!usedWorklet) {
+        if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
+        const sp = audioCtx.createScriptProcessor(512, 1, 1);
+        sp._mstream = mstream;
+        const ratio = (audioCtx.sampleRate || 48000) / 48000.0;
+        sp.onaudioprocess = (ev) => {
+          if (!isPttReady()) return;
+          const input = ev.inputBuffer.getChannelData(0);
+          let sq = 0;
+          const outLen = Math.max(1, Math.floor(input.length / ratio));
+          const pcm = new Uint8Array(outLen * 2);
+          const dv = new DataView(pcm.buffer);
+          for (let i = 0; i < outLen; i++) {
+            const pos = Math.min(input.length - 1, i * ratio), idx = Math.floor(pos), frac = pos - idx;
+            const s = Math.max(-1, Math.min(1, input[idx] + (input[Math.min(input.length - 1, idx + 1)] - input[idx]) * frac));
+            sq += s * s;
+            dv.setInt16(i * 2, Math.floor(s < 0 ? s * 32768 : s * 32767), true);
+          }
+          emitCamIntercomChunk(pcm, Math.sqrt(sq / outLen));
+        };
+        micProc = sp;
+      }
       micSource.connect(micProc);
       micProc.connect(micZeroGain);
       micZeroGain.connect(audioCtx.destination);
@@ -1060,6 +1099,7 @@ inline const char* studiocam_browser_html() {
     pttBtn.classList.remove('red'); pttBtn.classList.add('orange'); pttBtn.textContent = '🎙 PTT';
     vuBar.style.width = '0%';
     if (micProc) {
+      try { if (micProc.port) micProc.port.postMessage('stop'); } catch (_) {}
       try { micProc.disconnect(); micProc._mstream?.getTracks().forEach(t => t.stop()); } catch (_) {}
       micProc = null;
     }

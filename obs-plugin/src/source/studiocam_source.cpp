@@ -409,12 +409,36 @@ void push_browser_video_frame(
     uint64_t /*pts_us*/)
 {
     if (device_id.empty() || !payload || len == 0) return;
-    std::lock_guard<std::mutex> lk(g_sources_mu);
-    for (auto* src : g_sources) {
-        if (!src || src->stop_flag.load()) continue;
-        if (src->bound_device_id == device_id || src->device_id == device_id) {
-            enqueue_decoded_video_payload(src, codec_flags, payload, len);
+    std::string auto_bind_source_name;
+    {
+        std::lock_guard<std::mutex> lk(g_sources_mu);
+        bool matched_explicit = false;
+        for (auto* src : g_sources) {
+            if (!src || src->stop_flag.load()) continue;
+            if (src->bound_device_id == device_id || src->device_id == device_id) {
+                enqueue_decoded_video_payload(src, codec_flags, payload, len);
+                matched_explicit = true;
+            }
         }
+        if (!matched_explicit) {
+            // Auto-attach browser feed to an unbound "auto" StudioCam source if idle
+            for (auto* src : g_sources) {
+                if (!src || src->stop_flag.load() || !src->activated || src->video_paused.load()) continue;
+                if (src->device_id == "auto" && src->bound_device_id.empty() && src->active_sock == INVALID_SOCKET) {
+                    src->bound_device_id = device_id;
+                    if (src->source) {
+                        if (const char* sname = obs_source_get_name(src->source)) {
+                            auto_bind_source_name = sname;
+                        }
+                    }
+                    enqueue_decoded_video_payload(src, codec_flags, payload, len);
+                    break;
+                }
+            }
+        }
+    }
+    if (!auto_bind_source_name.empty()) {
+        CameraHub::instance().bind_device_to_source(device_id, auto_bind_source_name);
     }
 }
 

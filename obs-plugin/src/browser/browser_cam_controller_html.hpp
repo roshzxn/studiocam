@@ -636,6 +636,16 @@ inline const char* studiocam_browser_controller_html() {
     ws.send(packMediaFrame(3, 0x20, si));
   }
 
+  let ctrlWorkletReady = false;
+  async function ensureCtrlWorklet() {
+    if (ctrlWorkletReady || !audioCtx.audioWorklet) return ctrlWorkletReady;
+    const code = "class ScCtrlPttProc extends AudioWorkletProcessor{constructor(){super();this.s=false;this.r=sampleRate/48000;this.p=0;this.a=new Int16Array(480);this.l=0;this.q=0;this.port.onmessage=e=>{if(e.data==='stop')this.s=true};}process(i){if(this.s)return false;const x=i[0]&&i[0][0];if(!x||!x.length)return true;const n=x.length;while(this.p<n){const k=Math.floor(this.p),f=this.p-k,s0=x[k],s1=x[k+1<n?k+1:n-1],v=Math.max(-1,Math.min(1,s0+(s1-s0)*f));this.q+=v*v;this.a[this.l++]=v<0?v*32768:v*32767;if(this.l===480){const o=new Int16Array(this.a),rms=Math.sqrt(this.q/480);this.port.postMessage({buf:o.buffer,rms},[o.buffer]);this.l=0;this.q=0;}this.p+=this.r;}this.p-=n;return true;}}registerProcessor('sc-ctrl-ptt-proc',ScCtrlPttProc);";
+    const url = URL.createObjectURL(new Blob([code], { type: 'application/javascript' }));
+    try { await audioCtx.audioWorklet.addModule(url); ctrlWorkletReady = true; }
+    finally { URL.revokeObjectURL(url); }
+    return ctrlWorkletReady;
+  }
+
   async function startPtt() {
     if (pttActive) return;
     ensureAudioCtx();
@@ -648,35 +658,51 @@ inline const char* studiocam_browser_controller_html() {
       const mstream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
       if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
       micSource = audioCtx.createMediaStreamSource(mstream);
-      micProc = audioCtx.createScriptProcessor(512, 1, 1);
       micZeroGain = audioCtx.createGain();
       micZeroGain.gain.value = 0; // Strictly zero local sidetone feedback
-      micProc._mstream = mstream;
-      const inRate = audioCtx.sampleRate || 48000;
-      const ratio = inRate / 48000.0;
-      micProc.onaudioprocess = (ev) => {
-        if (!pttActive || !ws || ws.readyState !== 1) return;
-        const f32 = ev.inputBuffer.getChannelData(0);
-        let rms = 0;
-        const outLen = Math.max(1, Math.floor(f32.length / ratio));
-        const pcm = new Uint8Array(outLen * 2);
-        const dv = new DataView(pcm.buffer);
-        for (let i = 0; i < outLen; i++) {
-          const pos = Math.min(f32.length - 1, i * ratio);
-          const idx = Math.floor(pos);
-          const frac = pos - idx;
-          const s0 = f32[idx];
-          const s1 = f32[Math.min(f32.length - 1, idx + 1)];
-          const s = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
-          rms += s * s;
-          dv.setInt16(i * 2, Math.floor(s < 0 ? s * 32768 : s * 32767), true);
-        }
-        const pct = Math.min(100, Math.round(Math.sqrt(rms / outLen) * 320));
-        document.getElementById('vuBar').style.width = pct + '%';
-        for (let off = 0; off < pcm.length; off += 960) {
-          sendIntercomPcmChunk(pcm.subarray(off, Math.min(pcm.length, off + 960)));
-        }
-      };
+      let usedWorklet = false;
+      if (audioCtx.audioWorklet && typeof AudioWorkletNode !== 'undefined') {
+        try {
+          if (await ensureCtrlWorklet()) {
+            if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
+            const node = new AudioWorkletNode(audioCtx, 'sc-ctrl-ptt-proc', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1 });
+            node._mstream = mstream;
+            node.port.onmessage = (ev) => {
+              if (!pttActive || !ws || ws.readyState !== 1 || !ev.data || !ev.data.buf) return;
+              const pcm = new Uint8Array(ev.data.buf);
+              document.getElementById('vuBar').style.width = Math.min(100, Math.round((ev.data.rms || 0) * 320)) + '%';
+              sendIntercomPcmChunk(pcm);
+            };
+            micProc = node;
+            usedWorklet = true;
+          }
+        } catch (_) { usedWorklet = false; }
+      }
+      if (!usedWorklet) {
+        if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
+        const sp = audioCtx.createScriptProcessor(512, 1, 1);
+        sp._mstream = mstream;
+        const ratio = (audioCtx.sampleRate || 48000) / 48000.0;
+        sp.onaudioprocess = (ev) => {
+          if (!pttActive || !ws || ws.readyState !== 1) return;
+          const f32 = ev.inputBuffer.getChannelData(0);
+          let rms = 0;
+          const outLen = Math.max(1, Math.floor(f32.length / ratio));
+          const pcm = new Uint8Array(outLen * 2);
+          const dv = new DataView(pcm.buffer);
+          for (let i = 0; i < outLen; i++) {
+            const pos = Math.min(f32.length - 1, i * ratio), idx = Math.floor(pos), frac = pos - idx;
+            const s = Math.max(-1, Math.min(1, f32[idx] + (f32[Math.min(f32.length - 1, idx + 1)] - f32[idx]) * frac));
+            rms += s * s;
+            dv.setInt16(i * 2, Math.floor(s < 0 ? s * 32768 : s * 32767), true);
+          }
+          document.getElementById('vuBar').style.width = Math.min(100, Math.round(Math.sqrt(rms / outLen) * 320)) + '%';
+          for (let off = 0; off < pcm.length; off += 960) {
+            sendIntercomPcmChunk(pcm.subarray(off, Math.min(pcm.length, off + 960)));
+          }
+        };
+        micProc = sp;
+      }
       micSource.connect(micProc);
       micProc.connect(micZeroGain);
       micZeroGain.connect(audioCtx.destination);
@@ -697,6 +723,7 @@ inline const char* studiocam_browser_controller_html() {
     document.getElementById('vuBar').style.width = '0%';
     sendJson({ type: 'director_cue', targetDeviceId: selectedDeviceId || 'ALL', from: 'Controller', cue: '', pttActive: false });
     if (micProc) {
+      try { if (micProc.port) micProc.port.postMessage('stop'); } catch (_) {}
       try { micProc.disconnect(); micProc._mstream?.getTracks().forEach(t => t.stop()); } catch (_) {}
       micProc = null;
     }
