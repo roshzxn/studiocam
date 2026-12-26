@@ -361,9 +361,11 @@ static socket_t connect_source_socket(StudioCamSource* s) {
     return INVALID_SOCKET;
 }
 
-static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_bits, const uint8_t* data, size_t len) {
+static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_flags, const uint8_t* data, size_t len) {
     if (!s || !data || len == 0 || s->stop_flag.load() || !s->activated || s->video_paused.load()) return;
 
+    const uint8_t codec_bits = codec_flags & 0x0F;
+    const bool is_keyframe = (codec_flags & FLAG_KEYFRAME) != 0;
     AVCodecID want_codec = AV_CODEC_ID_H264;
     if (codec_bits == FLAG_CODEC_HEVC) want_codec = AV_CODEC_ID_HEVC;
     else if (codec_bits == FLAG_CODEC_MJPEG) want_codec = AV_CODEC_ID_MJPEG;
@@ -379,6 +381,13 @@ static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_bits
             delete s->video_dec;
             s->video_dec = nullptr;
             return;
+        }
+    }
+
+    // Drop stale buffered backlog immediately on fresh keyframe / MJPEG so latency stays minimal
+    if ((is_keyframe || want_codec == AV_CODEC_ID_MJPEG) && s->video_dec->decodeQueue.items.size() > 4) {
+        while (DataPacket* stale = s->video_dec->decodeQueue.next_item()) {
+            s->video_dec->push_empty_packet(stale);
         }
     }
 
@@ -400,12 +409,11 @@ void push_browser_video_frame(
     uint64_t /*pts_us*/)
 {
     if (device_id.empty() || !payload || len == 0) return;
-    const uint8_t codec_bits = codec_flags & 0x0F;
     std::lock_guard<std::mutex> lk(g_sources_mu);
     for (auto* src : g_sources) {
         if (!src || src->stop_flag.load()) continue;
         if (src->bound_device_id == device_id || src->device_id == device_id) {
-            enqueue_decoded_video_payload(src, codec_bits, payload, len);
+            enqueue_decoded_video_payload(src, codec_flags, payload, len);
         }
     }
 }
@@ -507,7 +515,7 @@ static void rx_loop(StudioCamSource* s) {
 
             auto ptype = static_cast<PacketType>(hdr.type);
             if (ptype == PacketType::VideoNal && !payload.empty()) {
-                enqueue_decoded_video_payload(s, hdr.flags & 0x0F, payload.data(), payload.size());
+                enqueue_decoded_video_payload(s, hdr.flags, payload.data(), payload.size());
                 if (!logged_first_video) {
                     logged_first_video = true;
                     blog(LOG_INFO, "[StudioCam] Receiving video stream (%zu bytes)", payload.size());

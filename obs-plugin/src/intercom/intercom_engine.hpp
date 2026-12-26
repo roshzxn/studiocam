@@ -64,6 +64,7 @@ private:
 
     void route_packet_to_targets(const uint8_t* raw_pkt, size_t len, uint32_t src_cam_id, uint32_t target_cam_id);
     void decode_and_play_local(const uint8_t* opus_data, uint16_t opus_len, uint32_t src_cam_id);
+    void write_pcm16_to_sink(const int16_t* pcm, int sample_count);
 
     QUdpSocket* udp_ = nullptr;
     uint16_t udp_port_ = 47472;
@@ -78,6 +79,7 @@ private:
     QAudioSink* audio_sink_ = nullptr;
     QIODevice* spk_io_ = nullptr;
     QAudioFormat active_in_fmt_;
+    QAudioFormat active_out_fmt_;
     double resamp_pos_ = 0.0;
 
     QByteArray pcm_accum_;

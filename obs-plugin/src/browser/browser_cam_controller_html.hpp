@@ -243,7 +243,7 @@ inline const char* studiocam_browser_controller_html() {
       <button id="pttBtn" class="ptt-btn">🎙 HOLD TO TALK (SPACE)</button>
       <button id="latchBtn" class="pill" onclick="toggleLatch()">🔒 LATCH</button>
       <div class="vu-wrap"><div class="vu-bar" id="vuBar"></div></div>
-      <button id="ifbBtn" class="pill warn" onclick="toggleMonitor()">🔇 MONITOR OFF</button>
+      <button id="ifbBtn" class="pill pvw" onclick="toggleMonitor()">🔊 MONITOR ON</button>
     </div>
   </div>
 
@@ -255,7 +255,7 @@ inline const char* studiocam_browser_controller_html() {
   let tapDirectLive = false;
   let audioCtx = null;
   let nextAudioTime = 0;
-  let monitorOn = false;
+  let monitorOn = true;
   let pttActive = false;
   let latchOn = false;
   let micProc = null;
@@ -280,10 +280,13 @@ inline const char* studiocam_browser_controller_html() {
   function ensureAudioCtx() {
     if (!audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC({ sampleRate: 48000 });
+      audioCtx = new AC({ sampleRate: 48000, latencyHint: 'interactive' });
     }
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   }
+  ['pointerdown', 'touchstart', 'click'].forEach(ev => {
+    document.addEventListener(ev, () => ensureAudioCtx(), { passive: true });
+  });
 
   function connectWs() {
     if (ws) { try { ws.close(); } catch (_) {} ws = null; }
@@ -590,9 +593,10 @@ inline const char* studiocam_browser_controller_html() {
     out[0] = 0x53; out[1] = 0x43;
     out[2] = typeByte;
     out[3] = flagsByte;
-    const ts = BigInt(Math.floor(performance.now() * 1000));
-    dv.setBigUint64(4, ts, true);
-    dv.setUint32(12, payloadBytes.length, true);
+    const us = Math.floor(performance.now() * 1000);
+    dv.setUint32(4, Math.floor(us / 4294967296), false);
+    dv.setUint32(8, us >>> 0, false);
+    dv.setUint32(12, payloadBytes.length, false);
     out.set(payloadBytes, 16);
     return out;
   }
@@ -606,20 +610,16 @@ inline const char* studiocam_browser_controller_html() {
   function sendIntercomPcmChunk(pcm16Bytes) {
     if (!ws || ws.readyState !== 1) return;
     const si = new Uint8Array(18 + pcm16Bytes.length);
+    const dv = new DataView(si.buffer);
     si[0] = 0x53; si[1] = 0x49;
-    si[2] = 0x01;
-    si[3] = 0x08 | 0x02; // FLAG_DIRECTOR | FLAG_PCM16
-    // dstId in bytes 8..11 (big-endian)
-    const dstId = targetCamIdNumeric();
-    si[8] = (dstId >>> 24) & 0xff; si[9] = (dstId >>> 16) & 0xff;
-    si[10] = (dstId >>> 8) & 0xff; si[11] = dstId & 0xff;
-    const seq = icomSeq++;
-    si[12] = (seq >>> 24) & 0xff; si[13] = (seq >>> 16) & 0xff;
-    si[14] = (seq >>> 8) & 0xff; si[15] = seq & 0xff;
-    const samples = pcm16Bytes.length >> 1;
-    si[16] = (samples >>> 8) & 0xff; si[17] = samples & 0xff;
+    si[2] = 0x02; // PROTO_VERSION = 2
+    si[3] = 0x01 | 0x02 | 0x08; // ptt_active | is_director | pcm16
+    dv.setUint32(4, 0, false);
+    dv.setUint32(8, targetCamIdNumeric(), false);
+    dv.setUint32(12, (icomSeq++) >>> 0, false);
+    dv.setUint16(16, pcm16Bytes.length, false);
     si.set(pcm16Bytes, 18);
-    ws.send(packMediaFrame(3, 0x08, si));
+    ws.send(packMediaFrame(3, 0x20, si));
   }
 
   async function startPtt() {
@@ -634,29 +634,34 @@ inline const char* studiocam_browser_controller_html() {
       const mstream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
       if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
       micSource = audioCtx.createMediaStreamSource(mstream);
-      micProc = audioCtx.createScriptProcessor(1024, 1, 1);
+      micProc = audioCtx.createScriptProcessor(512, 1, 1);
       micZeroGain = audioCtx.createGain();
       micZeroGain.gain.value = 0; // Strictly zero local sidetone feedback
       micProc._mstream = mstream;
-      let acc = [];
+      const inRate = audioCtx.sampleRate || 48000;
+      const ratio = inRate / 48000.0;
       micProc.onaudioprocess = (ev) => {
         if (!pttActive || !ws || ws.readyState !== 1) return;
         const f32 = ev.inputBuffer.getChannelData(0);
         let rms = 0;
-        for (let i = 0; i < f32.length; i++) {
-          rms += f32[i] * f32[i];
-          const s = Math.max(-1, Math.min(1, f32[i]));
-          acc.push(s < 0 ? s * 0x8000 : s * 0x7FFF);
-          if (acc.length >= 480) {
-            const pcm = new Uint8Array(960);
-            const dv = new DataView(pcm.buffer);
-            for (let j = 0; j < 480; j++) dv.setInt16(j * 2, acc[j], true);
-            sendIntercomPcmChunk(pcm);
-            acc = [];
-          }
+        const outLen = Math.max(1, Math.floor(f32.length / ratio));
+        const pcm = new Uint8Array(outLen * 2);
+        const dv = new DataView(pcm.buffer);
+        for (let i = 0; i < outLen; i++) {
+          const pos = Math.min(f32.length - 1, i * ratio);
+          const idx = Math.floor(pos);
+          const frac = pos - idx;
+          const s0 = f32[idx];
+          const s1 = f32[Math.min(f32.length - 1, idx + 1)];
+          const s = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
+          rms += s * s;
+          dv.setInt16(i * 2, Math.floor(s < 0 ? s * 32768 : s * 32767), true);
         }
-        const pct = Math.min(100, Math.round(Math.sqrt(rms / f32.length) * 320));
+        const pct = Math.min(100, Math.round(Math.sqrt(rms / outLen) * 320));
         document.getElementById('vuBar').style.width = pct + '%';
+        for (let off = 0; off < pcm.length; off += 960) {
+          sendIntercomPcmChunk(pcm.subarray(off, Math.min(pcm.length, off + 960)));
+        }
       };
       micSource.connect(micProc);
       micProc.connect(micZeroGain);
@@ -738,7 +743,7 @@ inline const char* studiocam_browser_controller_html() {
     const srcNode = audioCtx.createBufferSource();
     srcNode.buffer = abuf;
     srcNode.connect(audioCtx.destination);
-    if (nextAudioTime - audioCtx.currentTime > 0.20) nextAudioTime = audioCtx.currentTime + 0.02;
+    if (nextAudioTime - audioCtx.currentTime > 0.08) nextAudioTime = audioCtx.currentTime + 0.015;
     nextAudioTime = Math.max(audioCtx.currentTime, nextAudioTime);
     srcNode.start(nextAudioTime);
     nextAudioTime += abuf.duration;

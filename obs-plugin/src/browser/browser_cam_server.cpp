@@ -347,7 +347,7 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
   "short_name": "StudioCam",
   "start_url": "/",
   "display": "fullscreen",
-  "orientation": "any",
+  "orientation": "landscape",
   "background_color": "#000000",
   "theme_color": "#06080d",
   "icons": [{ "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }]
@@ -507,20 +507,26 @@ void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
             if (ptype == PacketType::VideoNal && hdr.payload_len > 0) {
                 push_browser_video_frame(cur.device_id, hdr.flags, body, hdr.payload_len, hdr.timestamp_us);
             } else if (ptype == PacketType::IntercomOpus && hdr.payload_len > 0) {
-                if (cur.cam_id == 0 && hdr.payload_len > 18 && body[0] == 'S' && body[1] == 'I' && (body[3] & 0x08) != 0) {
-                    const uint32_t target_id =
-                        (static_cast<uint32_t>(body[8]) << 24) |
-                        (static_cast<uint32_t>(body[9]) << 16) |
-                        (static_cast<uint32_t>(body[10]) << 8) |
-                        static_cast<uint32_t>(body[11]);
-                    const QByteArray fwd(reinterpret_cast<const char*>(full_payload.constData()), full_payload.size());
+                const QByteArray fwd(reinterpret_cast<const char*>(full_payload.constData()), full_payload.size());
+                if (cur.cam_id == 0 && hdr.payload_len >= sizeof(IntercomUdpHeader) && body[0] == 'S' && body[1] == 'I' && (body[3] & 0x02) != 0) {
+                    // Browser Controller Director -> relay immediately to target Browser Camera(s) + USB/WiFi apps
+                    const uint32_t target_id = read_be32(body + 8);
                     for (auto& kv : sessions_) {
                         const Session& dst = kv.second;
                         if (!dst.is_websocket || !dst.authenticated || dst.cam_id == 0) continue;
                         if (target_id != 0 && dst.cam_id != target_id) continue;
                         send_ws_frame(dst.sock, 0x2, fwd);
                     }
+                    IntercomEngine::instance().handle_incoming_packet(
+                        body, hdr.payload_len,
+                        QHostAddress(QString::fromStdString(cur.peer_ip)), DEFAULT_INTERCOM_PORT);
                 } else {
+                    // Camera operator PTT -> play on OBS Speaker + forward to active Browser Controllers
+                    for (auto& kv : sessions_) {
+                        const Session& dst = kv.second;
+                        if (!dst.is_websocket || !dst.authenticated || dst.cam_id != 0) continue;
+                        send_ws_frame(dst.sock, 0x2, fwd);
+                    }
                     IntercomEngine::instance().handle_incoming_packet(
                         body, hdr.payload_len,
                         QHostAddress(QString::fromStdString(cur.peer_ip)), DEFAULT_INTERCOM_PORT);

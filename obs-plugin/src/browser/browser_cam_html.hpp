@@ -35,7 +35,8 @@ inline const char* studiocam_browser_html() {
     position: fixed; inset: 0; background: #000; overflow: hidden; touch-action: none;
   }
   video#vf {
-    position: absolute; inset: 0; width: 100%; height: 100%;
+    position: absolute; left: 50%; top: 50%; width: 100%; height: 100%;
+    transform: translate(-50%, -50%);
     object-fit: cover; background: #000; transition: transform 80ms linear;
   }
   video#vf.fit { object-fit: contain; }
@@ -194,7 +195,7 @@ inline const char* studiocam_browser_html() {
         </svg>
         <button id="tallyPill" class="pill hud-item" onclick="togglePro()">STANDBY</button>
         <button id="statsPill" class="pill hud-item" onclick="togglePro()">● CONNECTING • --fps</button>
-        <button id="ifbPill" class="pill warn hud-item" onclick="toggleAudioMonitor()">🔇 MUTED</button>
+        <button id="ifbPill" class="pill green hud-item" onclick="toggleAudioMonitor()">🎧 IFB ON</button>
         <button id="lensToggleBtn" class="pill active hud-item" onclick="toggleHudPart('lens')">LENS</button>
         <button id="toolsToggleBtn" class="pill active hud-item" onclick="toggleHudPart('tools')">TOOLS</button>
         <button id="scenesToggleBtn" class="pill active hud-item" onclick="toggleHudPart('scenes')">SCENES</button>
@@ -321,10 +322,11 @@ inline const char* studiocam_browser_html() {
   let wakeLock = null;
   let reqW = 1920, reqH = 1080;
   let targetFps = parseInt(localStorage.getItem('sc_target_fps') || '60', 10) || 60;
-  let orientPref = localStorage.getItem('sc_orient_pref') || 'auto'; // 'auto' | 'landscape' | 'portrait'
+  let orientPref = 'landscape'; // Landscape-only enforcement per user request
   let manualRotateDeg = parseInt(localStorage.getItem('sc_rotate_deg') || '0', 10) || 0;
   let orientSyncBusy = false;
   let orientDebounceTimer = null;
+  let myCamId = 1;
   window.jpegQuality = 0.74;
   let currentDeviceId = localStorage.getItem('sc_browser_dev_id') || ('browser-' + Math.random().toString(36).slice(2, 10));
   localStorage.setItem('sc_browser_dev_id', currentDeviceId);
@@ -353,7 +355,7 @@ inline const char* studiocam_browser_html() {
   };
   let hasScenes = false;
   let cleanMode = false;
-  let audioMonitorOn = false;
+  let audioMonitorOn = true;
   let pttActive = false;
   let icomSeq = 1;
   let lastCue = '';
@@ -387,10 +389,13 @@ inline const char* studiocam_browser_html() {
   function ensureAudioCtx() {
     if (!audioCtx) {
       const AC = window.AudioContext || window.webkitAudioContext;
-      audioCtx = new AC({ sampleRate: 48000 });
+      audioCtx = new AC({ sampleRate: 48000, latencyHint: 'interactive' });
     }
     if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
   }
+  ['pointerdown', 'touchstart', 'click'].forEach(ev => {
+    document.addEventListener(ev, () => ensureAudioCtx(), { passive: true });
+  });
 
   async function requestKeepAwake() {
     if ('wakeLock' in navigator) {
@@ -461,22 +466,41 @@ inline const char* studiocam_browser_html() {
   }
 
   function getOrientationTarget() {
-    const wantLandscape = (orientPref === 'landscape') || (orientPref === 'auto' && isScreenLandscape());
+    // Always enforce Landscape output dimensions (hi x lo)
+    const wantLandscape = (orientPref !== 'portrait');
     const hi = Math.max(reqW, reqH), lo = Math.min(reqW, reqH);
     const wantW = wantLandscape ? hi : lo;
     const wantH = wantLandscape ? lo : hi;
     return { wantLandscape, wantW, wantH, aspect: wantW / wantH };
   }
 
+  function getEffectiveRotateDeg() {
+    if (manualRotateDeg !== 0) return manualRotateDeg;
+    // If browser sensor is still portrait while landscape is enforced, auto-rotate 270 deg to output landscape
+    if (orientPref === 'landscape' && vf.videoWidth > 0 && vf.videoHeight > 0 && vf.videoWidth < vf.videoHeight) {
+      return 270;
+    }
+    return 0;
+  }
+
   function updateVideoTransform() {
-    const parts = [];
-    if (manualRotateDeg) parts.push('rotate(' + manualRotateDeg + 'deg)');
+    const effRot = getEffectiveRotateDeg();
+    const swapped = (effRot % 180) !== 0;
+    if (swapped) {
+      vf.style.width = window.innerHeight + 'px';
+      vf.style.height = window.innerWidth + 'px';
+    } else {
+      vf.style.width = '100%';
+      vf.style.height = '100%';
+    }
+    const parts = ['translate(-50%, -50%)'];
+    if (effRot) parts.push('rotate(' + effRot + 'deg)');
     if (currentZoom > 1.01) parts.push('scale(' + currentZoom + ')');
     vf.style.transform = parts.join(' ');
     const rp = document.getElementById('rotPill');
     if (rp) {
-      rp.textContent = '⟳ ' + manualRotateDeg + '°';
-      rp.classList.toggle('gold', manualRotateDeg !== 0);
+      rp.textContent = manualRotateDeg ? ('⟳ ' + manualRotateDeg + '°') : (effRot ? '⟳ LAND' : '⟳ 0°');
+      rp.classList.toggle('gold', effRot !== 0);
     }
   }
 
@@ -494,11 +518,16 @@ inline const char* studiocam_browser_html() {
     document.getElementById('btnOrientAuto').classList.toggle('on', pref === 'auto');
     document.getElementById('btnOrientLand').classList.toggle('on', pref === 'landscape');
     document.getElementById('btnOrientPort').classList.toggle('on', pref === 'portrait');
-    await syncOrientationWithStream(true);
+    updateVideoTransform();
+    drawGrid();
+    closeHwEncoder();
+    forceKeyframeNext = true;
+    scheduleOrientationSync();
   };
 
   async function syncOrientationWithStream(forceRestartIfMismatch) {
     if (paused || !stream || orientSyncBusy) return;
+    updateVideoTransform();
     const { wantLandscape, wantW, wantH, aspect } = getOrientationTarget();
     const vw = vf.videoWidth || 0, vh = vf.videoHeight || 0;
     if (vw > 0 && vh > 0 && (vw > vh) === wantLandscape) return;
@@ -514,12 +543,12 @@ inline const char* studiocam_browser_html() {
           frameRate: { ideal: targetFps }
         }).catch(() => {});
       }
-      await new Promise(r => setTimeout(r, 240));
+      await new Promise(r => setTimeout(r, 220));
       const nw = vf.videoWidth || 0, nh = vf.videoHeight || 0;
       if (nw > 0 && nh > 0 && (nw > nh) !== wantLandscape && forceRestartIfMismatch !== false) {
-        // Mobile Chrome/Safari often locks capture orientation until getUserMedia restarts
         await startCameraStream().catch(() => {});
       }
+      updateVideoTransform();
       closeHwEncoder();
       forceKeyframeNext = true;
     } finally {
@@ -630,6 +659,7 @@ inline const char* studiocam_browser_html() {
       case 'hello_ack':
         everConnected = true;
         forceKeyframeNext = true;
+        if (msg.camId) myCamId = msg.camId;
         document.getElementById('pairModal').classList.add('hidden');
         document.getElementById('pairErr').textContent = '';
         break;
@@ -728,6 +758,19 @@ inline const char* studiocam_browser_html() {
     if (dedupOrder.length > 128) dedupSeen.delete(dedupOrder.shift());
 
     ensureAudioCtx();
+    if (audioCtx.state === 'suspended') {
+      ifbPill.className = 'pill warn hud-item';
+      ifbPill.textContent = '🔊 TAP TO HEAR';
+      audioCtx.resume().catch(() => {});
+    } else {
+      ifbPill.className = 'pill live hud-item';
+      ifbPill.textContent = '🔊 DIRECTOR';
+      clearTimeout(ifbPill._t);
+      ifbPill._t = setTimeout(() => {
+        ifbPill.className = 'pill ' + (audioMonitorOn ? 'green' : 'warn') + ' hud-item';
+        ifbPill.textContent = audioMonitorOn ? '🎧 IFB ON' : '🔇 MUTED';
+      }, 450);
+    }
     const pcmBytes = si.subarray(18);
     const samples = pcmBytes.length >> 1;
     if (!samples) return;
@@ -738,8 +781,8 @@ inline const char* studiocam_browser_html() {
     const srcNode = audioCtx.createBufferSource();
     srcNode.buffer = abuf;
     srcNode.connect(audioCtx.destination);
-    if (nextAudioTime - audioCtx.currentTime > 0.20) {
-      nextAudioTime = audioCtx.currentTime + 0.02;
+    if (nextAudioTime - audioCtx.currentTime > 0.08) {
+      nextAudioTime = audioCtx.currentTime + 0.015;
     }
     nextAudioTime = Math.max(audioCtx.currentTime, nextAudioTime);
     srcNode.start(nextAudioTime);
@@ -806,7 +849,7 @@ inline const char* studiocam_browser_html() {
       const enc = new VideoEncoder({
         output: (chunk) => {
           if (!ws || ws.readyState !== 1 || paused) return;
-          if (ws.bufferedAmount > 320 * 1024 && chunk.type !== 'key') {
+          if (ws.bufferedAmount > 128 * 1024 && chunk.type !== 'key') {
             forceKeyframeNext = true;
             return;
           }
@@ -858,7 +901,8 @@ inline const char* studiocam_browser_html() {
     }
 
     const vw = vf.videoWidth, vh = vf.videoHeight;
-    const swapDims = (manualRotateDeg % 180) !== 0;
+    const effRot = getEffectiveRotateDeg();
+    const swapDims = (effRot % 180) !== 0;
     const rawW = swapDims ? vh : vw;
     const rawH = swapDims ? vw : vh;
     const encW = rawW & ~1, encH = rawH & ~1;
@@ -867,17 +911,17 @@ inline const char* studiocam_browser_html() {
     if (preferWebCodecs && typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined') {
       const enc = initHwEncoderFor(encW, encH, targetFps);
       if (enc && enc.state === 'configured') {
-        if (enc.encodeQueueSize > 2) return;
+        if (enc.encodeQueueSize > 1) return;
         lastSendTs = nowTs;
         let vframe = null;
-        if (!manualRotateDeg && vw === encW && vh === encH) {
-          // 100% Zero-copy direct GPU VideoFrame from <video> at native even resolution
+        if (!effRot && vw === encW && vh === encH) {
+          // 100% Zero-copy direct GPU VideoFrame from <video> at native landscape resolution
           vframe = new VideoFrame(vf, { timestamp: Math.floor(performance.now() * 1000) });
         } else {
           if (capCanvas.width !== encW || capCanvas.height !== encH) { capCanvas.width = encW; capCanvas.height = encH; }
           capCtx.save();
           capCtx.translate(encW / 2, encH / 2);
-          if (manualRotateDeg) capCtx.rotate(manualRotateDeg * Math.PI / 180);
+          if (effRot) capCtx.rotate(effRot * Math.PI / 180);
           const drawW = swapDims ? encH : encW;
           const drawH = swapDims ? encW : encH;
           capCtx.drawImage(vf, -drawW / 2, -drawH / 2, drawW, drawH);
@@ -942,8 +986,9 @@ inline const char* studiocam_browser_html() {
     const fps = fpsCount; fpsCount = 0;
     const kbps = Math.round((bytesSentSec * 8) / 1000); bytesSentSec = 0;
     if (ws && ws.readyState === 1) {
-      const curW = (manualRotateDeg % 180 !== 0) ? (vf.videoHeight || reqH) : (vf.videoWidth || reqW);
-      const curH = (manualRotateDeg % 180 !== 0) ? (vf.videoWidth || reqW) : (vf.videoHeight || reqH);
+      const effSwap = (getEffectiveRotateDeg() % 180) !== 0;
+      const curW = effSwap ? (vf.videoHeight || reqW) : (vf.videoWidth || reqW);
+      const curH = effSwap ? (vf.videoWidth || reqH) : (vf.videoHeight || reqH);
       statsPill.textContent = '● ' + curW + 'x' + curH + '•' + fps + 'f•' + activeCodecName + '•' + kbps + 'k • ' + batteryPct + '%';
       statsPill.style.color = '#10b981';
       ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
@@ -965,23 +1010,28 @@ inline const char* studiocam_browser_html() {
       const mstream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true }, video: false });
       if (!pttActive) { mstream.getTracks().forEach(t => t.stop()); return; }
       micSource = audioCtx.createMediaStreamSource(mstream);
-      micProc = audioCtx.createScriptProcessor(1024, 1, 1);
+      micProc = audioCtx.createScriptProcessor(512, 1, 1);
       micZeroGain = audioCtx.createGain();
       micZeroGain.gain.value = 0.0;
       micProc._mstream = mstream;
       const inRate = audioCtx.sampleRate || 48000;
+      const ratio = inRate / 48000.0;
       micProc.onaudioprocess = (ev) => {
         if (!isPttReady()) return;
         const input = ev.inputBuffer.getChannelData(0);
         let peak = 0;
-        const ratio = inRate / 48000.0;
         const outLen = Math.max(1, Math.floor(input.length / ratio));
         const pcm = new Uint8Array(outLen * 2);
         const dv = new DataView(pcm.buffer);
         for (let i = 0; i < outLen; i++) {
-          const s = Math.max(-1, Math.min(1, input[Math.min(input.length - 1, Math.floor(i * ratio))]));
+          const pos = Math.min(input.length - 1, i * ratio);
+          const idx = Math.floor(pos);
+          const frac = pos - idx;
+          const s0 = input[idx];
+          const s1 = input[Math.min(input.length - 1, idx + 1)];
+          const s = Math.max(-1, Math.min(1, s0 + (s1 - s0) * frac));
           peak = Math.max(peak, Math.abs(s));
-          dv.setInt16(i * 2, Math.floor(s * 32767), true);
+          dv.setInt16(i * 2, Math.floor(s < 0 ? s * 32768 : s * 32767), true);
         }
         vuBar.style.width = Math.min(100, Math.round(peak * 140)) + '%';
         for (let off = 0; off < pcm.length; off += 960) {
@@ -989,7 +1039,7 @@ inline const char* studiocam_browser_html() {
           const si = new Uint8Array(18 + chunk.length);
           const sdv = new DataView(si.buffer);
           si[0] = 0x53; si[1] = 0x49; si[2] = 2; si[3] = 0x01 | 0x08;
-          sdv.setUint32(4, 1, false);
+          sdv.setUint32(4, myCamId, false);
           sdv.setUint32(8, 0, false);
           sdv.setUint32(12, (icomSeq++) >>> 0, false);
           sdv.setUint16(16, chunk.length, false);
@@ -1058,7 +1108,7 @@ inline const char* studiocam_browser_html() {
     ensureAudioCtx();
     audioMonitorOn = !audioMonitorOn;
     ifbPill.className = 'pill ' + (audioMonitorOn ? 'green' : 'warn') + ' hud-item';
-    ifbPill.textContent = audioMonitorOn ? '🎧 IFB' : '🔇 MUTED';
+    ifbPill.textContent = audioMonitorOn ? '🎧 IFB ON' : '🔇 MUTED';
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
     }
