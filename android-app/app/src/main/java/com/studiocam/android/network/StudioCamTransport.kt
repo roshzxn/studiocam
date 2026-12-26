@@ -88,14 +88,21 @@ class StudioCamTransport(
     var onIntercomPacket: ((ByteArray) -> Unit)? = null
     var onMediaClientConnected: (() -> Unit)? = null
     var onConnectionStateChanged: ((hubConnected: Boolean, mediaConnected: Boolean) -> Unit)? = null
+    var onConnectionLost: (() -> Unit)? = null
+    var onAuthError: ((reason: String) -> Unit)? = null
     var onHubDiscovered: ((hostIp: String, hostName: String) -> Unit)? = null
 
     @Volatile var isHubConnected = false
         private set
     @Volatile var isMediaConnected = false
         private set
+    @Volatile var everConnectedHub = false
+        private set
+    @Volatile var lastHubRxMs: Long = 0L
+        private set
 
-    @Volatile var hubHost: String = "192.168.1.98"
+    @Volatile var hubHost: String = ""
+    @Volatile var pairingPin: String = ""
     private val running = AtomicBoolean(false)
     private val bgExec = Executors.newCachedThreadPool()
 
@@ -113,12 +120,14 @@ class StudioCamTransport(
     @Volatile private var discoverySocket: DatagramSocket? = null
     private val seq = AtomicInteger(0)
 
-    fun start(initialHubHost: String) {
-        hubHost = initialHubHost
+    fun start(initialHubHost: String, initialPin: String = "") {
+        hubHost = initialHubHost.trim()
+        pairingPin = initialPin.trim()
         if (!running.compareAndSet(false, true)) return
         bgExec.execute { runMediaServer() }
         bgExec.execute { runMediaWriterLoop() }
         bgExec.execute { runControlClient() }
+        bgExec.execute { runHeartbeatSenderLoop() }
         bgExec.execute { runUdpListener() }
         bgExec.execute { runDiscoveryListener() }
     }
@@ -133,8 +142,9 @@ class StudioCamTransport(
         }
     }
 
-    fun reconnectHub(newHost: String) {
-        hubHost = newHost
+    fun reconnectHub(newHost: String, newPin: String? = null) {
+        hubHost = newHost.trim()
+        if (newPin != null) pairingPin = newPin.trim()
         try { controlSock?.close() } catch (_: Exception) {}
     }
 
@@ -167,7 +177,7 @@ class StudioCamTransport(
                 if (obj.optString("type") == "hub_beacon") {
                     val hostName = obj.optString("hostName", ip)
                     onHubDiscovered?.invoke(ip, hostName)
-                    if (!isHubConnected && ip != hubHost && !ip.startsWith("127.")) {
+                    if (!isHubConnected && (hubHost.isBlank() || ip != hubHost) && !ip.startsWith("127.")) {
                         Log.i("StudioCamNet", "Auto-discovered OBS Hub at $ip ($hostName)")
                         reconnectHub(ip)
                     }
@@ -276,16 +286,44 @@ class StudioCamTransport(
         } catch (_: Exception) {}
     }
 
-    private fun runControlClient() {
+    private fun runHeartbeatSenderLoop() {
         while (running.get()) {
             try {
+                Thread.sleep(2500)
+            } catch (_: Exception) {
+                break
+            }
+            if (!running.get()) break
+            if (isHubConnected) {
+                sendControlJson(JSONObject().apply {
+                    put("type", "ping")
+                    put("ts", System.currentTimeMillis())
+                })
+                if (lastHubRxMs > 0 && System.currentTimeMillis() - lastHubRxMs > 6500L) {
+                    Log.w("StudioCamNet", "OBS Hub heartbeat timeout; forcing reconnect")
+                    try { controlSock?.close() } catch (_: Exception) {}
+                }
+            } else if (hubHost.isBlank()) {
+                discoverHub()
+            }
+        }
+    }
+
+    private fun runControlClient() {
+        while (running.get()) {
+            val targetHost = if (hubHost.isNotBlank()) hubHost else "127.0.0.1"
+            try {
                 val sock = Socket()
-                sock.connect(InetSocketAddress(hubHost, 47471), 3000)
+                sock.connect(InetSocketAddress(targetHost, 47471), 2500)
+                sock.soTimeout = 6500
                 sock.tcpNoDelay = true
                 sock.keepAlive = true
+                if (hubHost.isBlank()) hubHost = targetHost
                 controlSock = sock
                 controlOut = sock.getOutputStream()
                 isHubConnected = true
+                everConnectedHub = true
+                lastHubRxMs = System.currentTimeMillis()
                 onConnectionStateChanged?.invoke(true, isMediaConnected)
                 sendHello()
 
@@ -293,19 +331,35 @@ class StudioCamTransport(
                 while (running.get()) {
                     val line = reader.readLine() ?: break
                     if (line.isBlank()) continue
+                    lastHubRxMs = System.currentTimeMillis()
                     handleControlJson(JSONObject(line))
                 }
             } catch (_: Exception) {
-                controlOut = null
-                isHubConnected = false
-                onConnectionStateChanged?.invoke(false, isMediaConnected)
-                Thread.sleep(1500)
+                // Handled in finally-style cleanup below
             }
+            controlOut = null
+            val wasConnected = isHubConnected
+            isHubConnected = false
+            onConnectionStateChanged?.invoke(false, isMediaConnected)
+            if (wasConnected || everConnectedHub) {
+                onConnectionLost?.invoke()
+            }
+            Thread.sleep(1500)
         }
     }
 
     private fun handleControlJson(obj: JSONObject) {
         when (obj.optString("type")) {
+            "ping" -> {
+                sendControlJson(JSONObject().apply {
+                    put("type", "pong")
+                    put("ts", obj.optLong("ts", System.currentTimeMillis()))
+                })
+            }
+            "pong" -> Unit
+            "auth_error" -> {
+                onAuthError?.invoke(obj.optString("reason", "Invalid StudioCam PIN"))
+            }
             "tally_state" -> {
                 val state = obj.optString("state", "standby")
                 val pgm = obj.optString("programScene", "")
@@ -341,6 +395,7 @@ class StudioCamTransport(
         val hello = JSONObject().apply {
             put("type", "hello")
             put("role", "camera")
+            put("pin", pairingPin)
             put("deviceId", deviceId)
             put("name", deviceName)
             put("os", "android")
@@ -392,7 +447,7 @@ class StudioCamTransport(
         })
     }
 
-    fun sendObsCommand(action: String, scene: String? = null, pin: String = "1234") {
+    fun sendObsCommand(action: String, scene: String? = null, pin: String = pairingPin) {
         sendControlJson(JSONObject().apply {
             put("type", "obs_cmd")
             put("action", action)

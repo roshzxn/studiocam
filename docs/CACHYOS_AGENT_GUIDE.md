@@ -9,7 +9,7 @@ This guide gives an AI coding agent (or developer) on **CachyOS Linux** exact in
 ```bash
 sudo pacman -S --needed \
   git base-devel cmake ninja pkgconf \
-  obs-studio qt6-base qt6-multimedia \
+  obs-studio qt6-base qt6-multimedia simde \
   ffmpeg opus libusbmuxd libimobiledevice \
   android-tools jdk17-openjdk python github-cli
 ```
@@ -44,12 +44,11 @@ git log -n 5 --oneline
 
 ## 3. Build, Test & Install the OBS Studio Plugin (`obs-plugin/`)
 
-`obs-plugin/CMakeLists.txt` lists `Widgets` and `Network` in `find_package(Qt6 ...)` and falls back to `.deps/root` Debian paths for `QtMultimedia`. On **CachyOS / Arch Linux**, pass `/usr/include/qt6/QtMultimedia` via `CMAKE_CXX_FLAGS`:
+[obs-plugin/CMakeLists.txt](../obs-plugin/CMakeLists.txt) resolves `Qt6::Multimedia`, `simde`, FFmpeg, Opus, and OBS paths automatically on CachyOS/Arch Linux:
 
 ```bash
 cd ~/Projects/studiocam/obs-plugin
-cmake -B build -DCMAKE_BUILD_TYPE=Release \
-  -DCMAKE_CXX_FLAGS="-I/usr/include/qt6 -I/usr/include/qt6/QtMultimedia"
+cmake -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j"$(nproc)"
 ctest --test-dir build --output-on-failure
 ```

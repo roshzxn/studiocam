@@ -30,6 +30,7 @@ class TallyFrameView @JvmOverloads constructor(
         val (color, strokeDp) = when (tallyState) {
             "program" -> Color.parseColor("#FF1E2D") to 6f
             "preview" -> Color.parseColor("#00E676") to 5f
+            "lost" -> Color.parseColor("#F59E0B") to 5f
             else -> Color.parseColor("#2A2F3A") to 2f
         }
         val stroke = dp(strokeDp)

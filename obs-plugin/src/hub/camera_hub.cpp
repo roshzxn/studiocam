@@ -2,12 +2,14 @@
 #include "../effects/studiocam_filter.hpp"
 #include "../source/studiocam_source.hpp"
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
 #include <QHostInfo>
 #include <QJsonDocument>
 #include <QMetaObject>
+#include <QRandomGenerator>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -46,6 +48,13 @@ CameraHub& CameraHub::instance() {
 
 bool CameraHub::start(uint16_t port) {
     if (server_) return true;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        if (director_pin_.empty()) {
+            const int code = QRandomGenerator::global()->bounded(100000, 1000000);
+            director_pin_ = std::to_string(code);
+        }
+    }
     hub_port_ = port;
     server_ = new QTcpServer(this);
     connect(server_, &QTcpServer::newConnection, this, &CameraHub::onNewConnection);
@@ -57,7 +66,7 @@ bool CameraHub::start(uint16_t port) {
         return false;
     }
 
-    // UDP Auto-Discovery Beacon on port 47473 so mobile clients find OBS automatically
+    // UDP Auto-Discovery Beacon + Hub Heartbeat on port 47473 / 47471
     beacon_sock_ = new QUdpSocket(this);
     beacon_sock_->bind(QHostAddress::AnyIPv4, 47473, QUdpSocket::ShareAddress | QUdpSocket::ReuseAddressHint);
     connect(beacon_sock_, &QUdpSocket::readyRead, this, [this]() {
@@ -73,19 +82,32 @@ bool CameraHub::start(uint16_t port) {
                 resp["port"] = static_cast<int>(hub_port_);
                 resp["intercomPort"] = 47472;
                 resp["hostName"] = QHostInfo::localHostName();
+                resp["authRequired"] = true;
                 beacon_sock_->writeDatagram(QJsonDocument(resp).toJson(QJsonDocument::Compact), sender, sport);
             }
         }
     });
     beacon_timer_ = new QTimer(this);
     connect(beacon_timer_, &QTimer::timeout, this, [this]() {
-        if (!beacon_sock_) return;
-        QJsonObject resp;
-        resp["type"] = "hub_beacon";
-        resp["port"] = static_cast<int>(hub_port_);
-        resp["intercomPort"] = 47472;
-        resp["hostName"] = QHostInfo::localHostName();
-        beacon_sock_->writeDatagram(QJsonDocument(resp).toJson(QJsonDocument::Compact), QHostAddress::Broadcast, 47473);
+        if (beacon_sock_) {
+            QJsonObject resp;
+            resp["type"] = "hub_beacon";
+            resp["port"] = static_cast<int>(hub_port_);
+            resp["intercomPort"] = 47472;
+            resp["hostName"] = QHostInfo::localHostName();
+            resp["authRequired"] = true;
+            beacon_sock_->writeDatagram(QJsonDocument(resp).toJson(QJsonDocument::Compact), QHostAddress::Broadcast, 47473);
+        }
+        // Periodic heartbeat ping so phones immediately detect dead OBS links (#9)
+        QJsonObject hb;
+        hb["type"] = "ping";
+        hb["ts"] = QDateTime::currentMSecsSinceEpoch();
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& kv : conns_) {
+            if (kv.second.authenticated) {
+                send_json_to(kv.second, hb);
+            }
+        }
     });
     beacon_timer_->start(2000);
 
@@ -105,18 +127,26 @@ void CameraHub::stop() {
         beacon_sock_ = nullptr;
     }
     if (!server_) return;
-    server_->close();
-    delete server_;
-    server_ = nullptr;
+    // Close & delete client sockets BEFORE deleting server_ to prevent QObject child UAF (#13)
+    std::vector<QTcpSocket*> socks;
     std::vector<std::string> devs;
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto& kv : conns_) {
-            if (kv.first) kv.first->close();
+            if (kv.first) socks.push_back(kv.first);
         }
         conns_.clear();
+        cameras_.clear();
         for (auto& hkv : hidden_items_by_dev_) devs.push_back(hkv.first);
     }
+    for (QTcpSocket* s : socks) {
+        s->disconnect(this);
+        s->abort();
+        delete s;
+    }
+    server_->close();
+    delete server_;
+    server_ = nullptr;
     for (const auto& d : devs) {
         release_hidden_items_for(d);
     }
@@ -129,31 +159,49 @@ void CameraHub::load_config() {
     bfree(raw_path);
 
     QFile f(path);
-    if (!f.open(QIODevice::ReadOnly)) return;
+    bool need_save = false;
+    if (!f.open(QIODevice::ReadOnly)) {
+        const int code = QRandomGenerator::global()->bounded(100000, 1000000);
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            director_pin_ = std::to_string(code);
+        }
+        save_config();
+        return;
+    }
     QJsonDocument doc = QJsonDocument::fromJson(f.readAll());
     if (!doc.isObject()) return;
 
     QJsonObject root = doc.object();
-    std::lock_guard<std::mutex> lk(mu_);
-    allow_mobile_scene_switch_ = root.value("allowMobileSceneSwitch").toBool(true);
-    pause_action_ = root.value("pauseAction").toString("deactivate_hide").toStdString();
-    pause_fallback_scene_ = root.value("pauseFallbackScene").toString().toStdString();
-    pref_mic_desc_ = root.value("prefMicDesc").toString().toStdString();
-    pref_ear_desc_ = root.value("prefEarDesc").toString().toStdString();
-    pref_gain_x10_ = root.value("prefGainX10").toInt(12);
-    pref_gate_x1000_ = root.value("prefGateX1000").toInt(8);
-    custom_scenes_.clear();
-    for (const QJsonValue& v : root.value("customScenes").toArray()) {
-        QJsonObject o = v.toObject();
-        CustomSceneSlot slot;
-        slot.label = o.value("label").toString().toStdString();
-        slot.scene = o.value("scene").toString().toStdString();
-        slot.mode = o.value("mode").toString("program_or_cut").toStdString();
-        if (!slot.scene.empty()) {
-            if (slot.label.empty()) slot.label = slot.scene;
-            custom_scenes_.push_back(slot);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        allow_mobile_scene_switch_ = root.value("allowMobileSceneSwitch").toBool(false);
+        pause_action_ = root.value("pauseAction").toString("deactivate_hide").toStdString();
+        pause_fallback_scene_ = root.value("pauseFallbackScene").toString().toStdString();
+        pref_mic_desc_ = root.value("prefMicDesc").toString().toStdString();
+        pref_ear_desc_ = root.value("prefEarDesc").toString().toStdString();
+        pref_gain_x10_ = root.value("prefGainX10").toInt(12);
+        pref_gate_x1000_ = root.value("prefGateX1000").toInt(8);
+        director_pin_ = root.value("directorPin").toString().toStdString();
+        if (director_pin_.empty()) {
+            const int code = QRandomGenerator::global()->bounded(100000, 1000000);
+            director_pin_ = std::to_string(code);
+            need_save = true;
+        }
+        custom_scenes_.clear();
+        for (const QJsonValue& v : root.value("customScenes").toArray()) {
+            QJsonObject o = v.toObject();
+            CustomSceneSlot slot;
+            slot.label = o.value("label").toString().toStdString();
+            slot.scene = o.value("scene").toString().toStdString();
+            slot.mode = o.value("mode").toString("program_or_cut").toStdString();
+            if (!slot.scene.empty()) {
+                if (slot.label.empty()) slot.label = slot.scene;
+                custom_scenes_.push_back(slot);
+            }
         }
     }
+    if (need_save) save_config();
 }
 
 void CameraHub::save_config() {
@@ -175,6 +223,7 @@ void CameraHub::save_config() {
         root["prefEarDesc"] = QString::fromStdString(pref_ear_desc_);
         root["prefGainX10"] = pref_gain_x10_;
         root["prefGateX1000"] = pref_gate_x1000_;
+        root["directorPin"] = QString::fromStdString(director_pin_);
         QJsonArray arr;
         for (const auto& s : custom_scenes_) {
             QJsonObject o;
@@ -272,8 +321,27 @@ int CameraHub::pref_gate_x1000() const {
 }
 
 void CameraHub::set_director_pin(const std::string& pin) {
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        director_pin_ = pin;
+    }
+    save_config();
+}
+
+std::string CameraHub::director_pin() const {
     std::lock_guard<std::mutex> lk(mu_);
-    director_pin_ = pin;
+    return director_pin_;
+}
+
+std::string CameraHub::regenerate_director_pin() {
+    const int code = QRandomGenerator::global()->bounded(100000, 1000000);
+    std::string next = std::to_string(code);
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        director_pin_ = next;
+    }
+    save_config();
+    return next;
 }
 
 uint32_t CameraHub::assign_cam_id(const std::string& device_id) {
@@ -300,6 +368,7 @@ void CameraHub::onSocketDisconnected() {
     auto* sock = qobject_cast<QTcpSocket*>(sender());
     if (!sock) return;
     std::string removed_dev;
+    bool still_connected = false;
     {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = conns_.find(sock);
@@ -308,11 +377,20 @@ void CameraHub::onSocketDisconnected() {
             conns_.erase(it);
         }
         if (!removed_dev.empty()) {
-            cameras_.erase(removed_dev);
+            // Only remove camera if no newer socket holds this device_id (#4)
+            for (const auto& kv : conns_) {
+                if (kv.second.authenticated && kv.second.role == "camera" && kv.second.device_id == removed_dev) {
+                    still_connected = true;
+                    break;
+                }
+            }
+            if (!still_connected) {
+                cameras_.erase(removed_dev);
+            }
         }
     }
     sock->deleteLater();
-    if (!removed_dev.empty()) {
+    if (!removed_dev.empty() && !still_connected) {
         release_hidden_items_for(removed_dev);
         broadcast_roster();
         emit rosterUpdated();
@@ -326,7 +404,8 @@ void CameraHub::onSocketReadyRead() {
     if (incoming.isEmpty()) return;
 
     std::vector<QJsonObject> parsed_msgs;
-    ClientConn snapshot_conn;
+    std::vector<QTcpSocket*> close_after_unlock;
+    bool close_this_sock = false;
 
     {
         std::lock_guard<std::mutex> lk(mu_);
@@ -338,15 +417,15 @@ void CameraHub::onSocketReadyRead() {
         if (!c.is_websocket && !c.ws_handshake_done) {
             if (c.rx_buf.startsWith("GET ")) {
                 c.is_websocket = true;
-                handle_ws_upgrade(c);
+                handle_ws_upgrade(c, close_this_sock);
             }
         }
 
-        if (c.is_websocket) {
+        if (c.is_websocket && !close_this_sock) {
             if (!c.ws_handshake_done) {
-                handle_ws_upgrade(c);
+                handle_ws_upgrade(c, close_this_sock);
             }
-            if (c.ws_handshake_done) {
+            if (c.ws_handshake_done && !close_this_sock) {
                 // Decode WS frames into parsed_msgs
                 while (c.rx_buf.size() >= 2) {
                     const uint8_t* d = reinterpret_cast<const uint8_t*>(c.rx_buf.constData());
@@ -381,8 +460,9 @@ void CameraHub::onSocketReadyRead() {
                     c.rx_buf.remove(0, offset + mask_len + static_cast<qsizetype>(plen));
 
                     if (opcode == 0x8) {
-                        sock->close();
-                        return;
+                        // Never call sock->close() while mu_ is locked (#3 deadlock fix)
+                        close_this_sock = true;
+                        break;
                     }
                     if (opcode == 0x9) { // Ping -> Pong
                         QByteArray pong;
@@ -397,7 +477,7 @@ void CameraHub::onSocketReadyRead() {
                     }
                 }
             }
-        } else {
+        } else if (!close_this_sock) {
             // Newline-delimited JSON TCP client
             int nl = -1;
             while ((nl = c.rx_buf.indexOf('\n')) >= 0) {
@@ -410,16 +490,24 @@ void CameraHub::onSocketReadyRead() {
         }
     }
 
+    if (close_this_sock) {
+        sock->close();
+        return;
+    }
+
     for (const auto& msg : parsed_msgs) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = conns_.find(sock);
         if (it != conns_.end()) {
-            handle_json_message(it->second, msg);
+            handle_json_message(it->second, msg, close_after_unlock);
         }
+    }
+    for (QTcpSocket* s : close_after_unlock) {
+        if (s) s->close();
     }
 }
 
-void CameraHub::handle_ws_upgrade(ClientConn& c) {
+void CameraHub::handle_ws_upgrade(ClientConn& c, bool& should_close) {
     int end_hdr = c.rx_buf.indexOf("\r\n\r\n");
     if (end_hdr < 0) return;
     QByteArray hdr_bytes = c.rx_buf.left(end_hdr + 4);
@@ -434,7 +522,7 @@ void CameraHub::handle_ws_upgrade(ClientConn& c) {
         }
     }
     if (ws_key.isEmpty()) {
-        c.sock->close();
+        should_close = true;
         return;
     }
 
@@ -462,23 +550,63 @@ void CameraHub::send_json_to(ClientConn& c, const QJsonObject& obj) {
     }
 }
 
-void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj) {
+void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj, std::vector<QTcpSocket*>& close_after_unlock) {
     const QString type = obj.value("type").toString();
 
+    if (type == "ping") {
+        QJsonObject pong;
+        pong["type"] = "pong";
+        pong["ts"] = obj.value("ts");
+        send_json_to(c, pong);
+        return;
+    }
+    if (type == "pong") {
+        return;
+    }
+
     if (type == "hello") {
+        const std::string pin = obj.value("pin").toString().toStdString();
+        if (pin.empty() || pin != director_pin_) {
+            c.authenticated = false;
+            c.role = "untrusted";
+            QJsonObject err;
+            err["type"] = "auth_error";
+            err["reason"] = "Invalid StudioCam PIN. Check the PIN shown in OBS StudioCam Dock.";
+            send_json_to(c, err);
+            close_after_unlock.push_back(c.sock);
+            return;
+        }
+
+        c.authenticated = true;
         c.role = obj.value("role").toString("camera").toStdString();
+        if (c.role != "director") c.role = "camera";
         c.device_id = obj.value("deviceId").toString().toStdString();
         if (c.device_id.empty()) {
             c.device_id = QString("dev-%1").arg(reinterpret_cast<uintptr_t>(c.sock)).toStdString();
         }
+
+        // Supersede any old lingering connection with the same deviceId (#4)
+        for (auto it = conns_.begin(); it != conns_.end(); ) {
+            if (it->first != c.sock && it->second.device_id == c.device_id) {
+                close_after_unlock.push_back(it->first);
+                it = conns_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+
         if (c.role == "camera") {
             c.cam_id = assign_cam_id(c.device_id);
             CameraRecord& rec = cameras_[c.device_id];
             rec.cam_id = c.cam_id;
             rec.device_id = c.device_id;
             rec.name = obj.value("name").toString(QString("Cam %1").arg(c.cam_id)).toStdString();
-            if (rec.source_name.empty()) {
-                rec.source_name = obj.value("sourceName").toString(QString::fromStdString(rec.name)).toStdString();
+            // Check explicit source binding first; avoid colliding multiple same-model phones (#5/#6)
+            for (const auto& s2d : source_to_device_) {
+                if (s2d.second == c.device_id) {
+                    rec.source_name = s2d.first;
+                    break;
+                }
             }
             rec.os = obj.value("os").toString("ios").toStdString();
             rec.transport = obj.value("transport").toString("wifi").toStdString();
@@ -497,6 +625,7 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj) {
 
             QJsonObject ack;
             ack["type"] = "hello_ack";
+            ack["authenticated"] = true;
             ack["camId"] = static_cast<int>(rec.cam_id);
             ack["deviceId"] = QString::fromStdString(rec.device_id);
             ack["intercomPort"] = 47472;
@@ -504,13 +633,28 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj) {
 
             TallySnapshot snap = TallyEngine::instance().snapshot();
             send_tally_to_camera(c, rec, snap);
+        } else {
+            QJsonObject ack;
+            ack["type"] = "hello_ack";
+            ack["authenticated"] = true;
+            ack["role"] = "director";
+            send_json_to(c, ack);
         }
 
-        // Send roster immediately to directors, and notify UI
+        // Send roster immediately to directors/cameras, and notify UI
         QMetaObject::invokeMethod(this, [this]() {
             broadcast_roster();
             emit rosterUpdated();
         }, Qt::QueuedConnection);
+        return;
+    }
+
+    // Require successful PIN pairing for all control/telemetry/OBS actions (#14)
+    if (!c.authenticated) {
+        QJsonObject err;
+        err["type"] = "auth_error";
+        err["reason"] = "Client is not paired. Send hello with valid StudioCam PIN first.";
+        send_json_to(c, err);
         return;
     }
 
@@ -612,29 +756,33 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj) {
     }
 
     if (type == "obs_cmd") {
-        const bool from_director = (c.role == "director");
+        const bool from_director = (c.authenticated && c.role == "director");
         const QString action = obj.value("action").toString();
         const std::string scene_str = obj.value("scene").toString().toStdString();
-        const std::string pin = obj.value("pin").toString().toStdString();
 
         bool allowed_custom = false;
-        const bool is_scene_op = (action == "switch_custom_scene" ||
-                                  action == "set_preview_scene" ||
-                                  action == "set_program_scene" ||
-                                  action == "transition");
-        if (is_scene_op && allow_mobile_scene_switch_) {
+        const bool is_preview_op = (action == "set_preview_scene");
+        const bool is_live_scene_op = (action == "switch_custom_scene" ||
+                                        action == "set_program_scene" ||
+                                        action == "transition");
+        if ((is_preview_op || is_live_scene_op) && allow_mobile_scene_switch_) {
             if (action == "transition" || custom_scenes_.empty()) {
                 allowed_custom = true;
             } else {
                 for (const auto& s : custom_scenes_) {
                     if (s.scene == scene_str) {
-                        allowed_custom = true;
+                        // Respect preview_only slot mode so cameras cannot put it live (#15)
+                        if (is_live_scene_op && s.mode == "preview_only") {
+                            allowed_custom = false;
+                        } else {
+                            allowed_custom = true;
+                        }
                         break;
                     }
                 }
             }
         }
-        if (from_director || allowed_custom || pin == director_pin_) {
+        if (from_director || allowed_custom) {
             QJsonObject cmd = obj;
             QMetaObject::invokeMethod(this, [this, cmd]() {
                 execute_obs_cmd(cmd);
@@ -869,13 +1017,101 @@ void CameraHub::apply_pause_in_obs(const std::string& device_id, const std::stri
 }
 
 void CameraHub::bind_device_to_source(const std::string& device_id, const std::string& source_name) {
+    if (device_id.empty() || source_name.empty()) return;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        source_to_device_[source_name] = device_id;
+        // Clear any stale collision on another device claiming the same source_name (#6)
+        for (auto& kv : cameras_) {
+            if (kv.first != device_id && kv.second.source_name == source_name) {
+                kv.second.source_name.clear();
+            }
+        }
         auto it = cameras_.find(device_id);
         if (it != cameras_.end()) it->second.source_name = source_name;
     }
     push_tally_snapshot(TallyEngine::instance().snapshot());
     broadcast_roster();
+}
+
+void CameraHub::unbind_source(const std::string& source_name) {
+    if (source_name.empty()) return;
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        auto it = source_to_device_.find(source_name);
+        if (it != source_to_device_.end()) {
+            const std::string dev_id = it->second;
+            source_to_device_.erase(it);
+            auto cit = cameras_.find(dev_id);
+            if (cit != cameras_.end() && cit->second.source_name == source_name) {
+                cit->second.source_name.clear();
+                for (const auto& s2d : source_to_device_) {
+                    if (s2d.second == dev_id) {
+                        cit->second.source_name = s2d.first;
+                        break;
+                    }
+                }
+            }
+            changed = true;
+        }
+    }
+    if (changed) {
+        push_tally_snapshot(TallyEngine::instance().snapshot());
+        broadcast_roster();
+    }
+}
+
+SourceTally CameraHub::resolve_tally_locked(const CameraRecord& rec, const TallySnapshot& snap) const {
+    SourceTally best;
+    best.state = TallyState::Standby;
+
+    auto consider = [&](const std::string& src_name) {
+        if (src_name.empty()) return;
+        auto it = snap.sources.find(src_name);
+        if (it == snap.sources.end()) return;
+        const SourceTally& cand = it->second;
+        if (cand.in_program) best.in_program = true;
+        if (cand.in_preview) best.in_preview = true;
+        if (cand.in_transition) best.in_transition = true;
+        if (cand.state == TallyState::Program) {
+            best.state = TallyState::Program;
+            best.source_name = src_name;
+        } else if (cand.state == TallyState::Preview && best.state != TallyState::Program) {
+            best.state = TallyState::Preview;
+            best.source_name = src_name;
+        } else if (best.source_name.empty()) {
+            best.source_name = src_name;
+        }
+    };
+
+    bool has_explicit_binding = false;
+    for (const auto& s2d : source_to_device_) {
+        if (s2d.second == rec.device_id) {
+            has_explicit_binding = true;
+            consider(s2d.first);
+        }
+    }
+
+    if (!rec.source_name.empty()) {
+        auto owner = source_to_device_.find(rec.source_name);
+        if (owner == source_to_device_.end() || owner->second == rec.device_id) {
+            consider(rec.source_name);
+        }
+    }
+
+    if (!has_explicit_binding && rec.source_name.empty() && !rec.name.empty()) {
+        auto owner = source_to_device_.find(rec.name);
+        int name_dups = 0;
+        for (const auto& kv : cameras_) {
+            if (kv.second.name == rec.name) name_dups++;
+        }
+        if ((owner == source_to_device_.end() || owner->second == rec.device_id) && name_dups <= 1) {
+            consider(rec.name);
+        }
+    }
+
+    return best;
 }
 
 void CameraHub::update_preview_thumb(const std::string& source_name, const std::string& jpeg_b64) {
@@ -920,18 +1156,11 @@ void CameraHub::send_director_cue(const std::string& device_id, const std::strin
 }
 
 void CameraHub::send_tally_to_camera(ClientConn& c, const CameraRecord& rec, const TallySnapshot& snap) {
-    SourceTally st;
-    auto it = snap.sources.find(rec.source_name);
-    if (it != snap.sources.end()) {
-        st = it->second;
-    } else {
-        auto it2 = snap.sources.find(rec.name);
-        if (it2 != snap.sources.end()) st = it2->second;
-    }
+    const SourceTally st = resolve_tally_locked(rec, snap);
 
     QJsonObject msg;
     msg["type"] = "tally_state";
-    msg["sourceName"] = QString::fromStdString(rec.source_name);
+    msg["sourceName"] = QString::fromStdString(!st.source_name.empty() ? st.source_name : rec.source_name);
     msg["state"] = QString::fromLatin1(tally_state_str(st.state));
     msg["inProgram"] = st.in_program;
     msg["inPreview"] = st.in_preview;
@@ -949,7 +1178,7 @@ void CameraHub::send_tally_to_camera(ClientConn& c, const CameraRecord& rec, con
 void CameraHub::push_tally_snapshot(const TallySnapshot& snap) {
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& kv : conns_) {
-        if (kv.second.role == "camera") {
+        if (kv.second.authenticated && kv.second.role == "camera") {
             auto it = cameras_.find(kv.second.device_id);
             if (it != cameras_.end()) {
                 send_tally_to_camera(kv.second, it->second, snap);
@@ -995,10 +1224,7 @@ void CameraHub::push_tally_snapshot(const TallySnapshot& snap) {
     QJsonArray cams_arr;
     for (const auto& ckv : cameras_) {
         const auto& rec = ckv.second;
-        SourceTally st;
-        auto sit = snap.sources.find(rec.source_name);
-        if (sit != snap.sources.end()) st = sit->second;
-        else if (auto sit2 = snap.sources.find(rec.name); sit2 != snap.sources.end()) st = sit2->second;
+        const SourceTally st = resolve_tally_locked(rec, snap);
 
         QJsonObject cj;
         cj["camId"] = static_cast<int>(rec.cam_id);
@@ -1026,7 +1252,7 @@ void CameraHub::push_tally_snapshot(const TallySnapshot& snap) {
     roster["cameras"] = cams_arr;
 
     for (auto& kv : conns_) {
-        if (kv.second.role == "director" || kv.second.role == "camera") {
+        if (kv.second.authenticated && (kv.second.role == "director" || kv.second.role == "camera")) {
             send_json_to(kv.second, roster);
         }
     }

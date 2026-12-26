@@ -1,7 +1,10 @@
 package com.studiocam.android
 
+import com.studiocam.android.intercom.IntercomDedup
 import com.studiocam.android.network.ProtoFraming
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -35,5 +38,20 @@ class ProtocolFramingTest {
         assertEquals(2, buf.getInt(8))
         assertEquals(42, buf.getInt(12))
         assertEquals(opus.size.toShort(), buf.getShort(16))
+    }
+
+    @Test
+    fun intercomDedupRejectsDuplicateUdpAndTcpPackets() {
+        val dedup = IntercomDedup()
+        val pcm = ByteArray(960)
+        val p1 = ProtoFraming.packIntercomUdp(true, true, 0, 1, 100, pcm)
+        val p1Dup = p1.copyOf()
+        val p2 = ProtoFraming.packIntercomUdp(true, true, 0, 1, 101, pcm)
+        val p3OtherSrc = ProtoFraming.packIntercomUdp(true, false, 2, 1, 100, pcm)
+
+        assertTrue(dedup.accept(p1))
+        assertFalse(dedup.accept(p1Dup))
+        assertTrue(dedup.accept(p2))
+        assertTrue(dedup.accept(p3OtherSrc))
     }
 }

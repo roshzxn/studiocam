@@ -85,8 +85,11 @@ class MainActivity : AppCompatActivity() {
     private var surfaceReady = false
     private var lastTallyState = "standby"
     private var lastCue = ""
-    private var currentHubHost = "192.168.1.98"
-    private var hubStateLabel = "HUB"
+    private var currentHubHost = ""
+    private var currentHubPin = ""
+    private var hubStateLabel = "SCANNING..."
+    private val discoveredHubs = linkedMapOf<String, String>()
+    private var authPromptVisible = false
     private var statsSuffix = "1080p • --fps"
     private var isDimmed = false
     private var isCleanMode = false
@@ -156,7 +159,9 @@ class MainActivity : AppCompatActivity() {
         hideSystemBars()
 
         val prefs = getSharedPreferences("studiocam", Context.MODE_PRIVATE)
-        currentHubHost = prefs.getString("hub_host", "192.168.1.98") ?: "192.168.1.98"
+        currentHubHost = prefs.getString("hub_host", "") ?: ""
+        currentHubPin = prefs.getString("hub_pin", "") ?: ""
+        hubStateLabel = if (currentHubHost.isBlank()) "SCANNING..." else currentHubHost
         fillViewfinder = prefs.getBoolean("fill_viewfinder", true)
         showLensRail = prefs.getBoolean("hud_lens_rail", true)
         showActionRail = prefs.getBoolean("hud_action_rail", true)
@@ -932,32 +937,67 @@ class MainActivity : AppCompatActivity() {
         hubStatsPill.background = pillBg("#CC0B0F17", if (online) "#10B981" else "#475569")
     }
 
-    private fun showHubDialog() {
-        val input = EditText(this).apply {
+    private fun showHubDialog(authErrorMsg: String? = null) {
+        val wrap = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(10), dp(16), dp(6))
+        }
+        if (discoveredHubs.isNotEmpty()) {
+            val discLbl = TextView(this).apply {
+                text = "Discovered OBS PCs (tap to fill):"
+                textSize = 11f
+                setTextColor(Color.parseColor("#94A3B8"))
+            }
+            wrap.addView(discLbl)
+            for ((ip, name) in discoveredHubs) {
+                val chip = makePillButton("$name ($ip)", "#1E293B", Color.WHITE, "#38BDF8", textSp = 11f)
+                wrap.addView(chip)
+                wrap.addView(Space(this), LinearLayout.LayoutParams(1, dp(4)))
+                chip.setOnClickListener {
+                    (wrap.findViewWithTag<EditText>("ip_box"))?.setText(ip)
+                }
+            }
+        }
+        val ipInput = EditText(this).apply {
+            tag = "ip_box"
+            hint = "OBS PC IP (blank = auto-discover / USB)"
             setText(currentHubHost)
             inputType = InputType.TYPE_CLASS_TEXT
             typeface = Typeface.MONOSPACE
-            setPadding(dp(16), dp(12), dp(16), dp(12))
         }
+        val pinInput = EditText(this).apply {
+            hint = "OBS Dock Pairing PIN"
+            setText(currentHubPin)
+            inputType = InputType.TYPE_CLASS_NUMBER
+            typeface = Typeface.MONOSPACE
+        }
+        wrap.addView(ipInput)
+        wrap.addView(Space(this), LinearLayout.LayoutParams(1, dp(6)))
+        wrap.addView(pinInput)
+
         AlertDialog.Builder(this)
-            .setTitle("OBS Studio Hub IP")
-            .setMessage("Enter OBS PC Wi-Fi IP or 127.0.0.1 (USB adb reverse):")
-            .setView(input)
+            .setTitle(if (authErrorMsg != null) "StudioCam Pairing PIN Required" else "OBS Studio Hub & Pairing")
+            .setMessage(authErrorMsg ?: "Enter your OBS PC IP (or leave blank to auto-discover) and the Pairing PIN shown in OBS Dock:")
+            .setView(wrap)
             .setPositiveButton("Connect") { _, _ ->
-                val ip = input.text.toString().trim()
-                if (ip.isNotEmpty()) {
-                    currentHubHost = ip
-                    getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putString("hub_host", ip).apply()
-                    hubStateLabel = ip
-                    refreshHubStatsPill()
-                    transport.reconnectHub(ip)
-                }
+                val ip = ipInput.text.toString().trim()
+                val pin = pinInput.text.toString().trim()
+                currentHubHost = ip
+                currentHubPin = pin
+                getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit()
+                    .putString("hub_host", ip)
+                    .putString("hub_pin", pin)
+                    .apply()
+                hubStateLabel = if (ip.isBlank()) "SCANNING..." else ip
+                refreshHubStatsPill()
+                transport.reconnectHub(ip, pin)
             }
             .setNeutralButton("Auto-Discover") { _, _ ->
                 transport.discoverHub()
                 Toast.makeText(this, "Scanning LAN for OBS PC...", Toast.LENGTH_SHORT).show()
             }
             .setNegativeButton("Cancel", null)
+            .setOnDismissListener { authPromptVisible = false }
             .show()
     }
 
@@ -987,7 +1027,8 @@ class MainActivity : AppCompatActivity() {
         }
         transport.onHubDiscovered = { ip, hostName ->
             runOnUiThread {
-                if (!transport.isHubConnected && ip != currentHubHost && !ip.startsWith("127.")) {
+                discoveredHubs[ip] = hostName
+                if (!transport.isHubConnected && (currentHubHost.isBlank() || ip != currentHubHost) && !ip.startsWith("127.")) {
                     currentHubHost = ip
                     getSharedPreferences("studiocam", Context.MODE_PRIVATE).edit().putString("hub_host", ip).apply()
                     hubStateLabel = hostName
@@ -1013,9 +1054,27 @@ class MainActivity : AppCompatActivity() {
                 hubStateLabel = when {
                     hubOk && mediaOk -> "OBS LIVE"
                     hubOk -> "HUB OK"
+                    currentHubHost.isBlank() -> "SCANNING..."
                     else -> currentHubHost
                 }
                 refreshHubStatsPill()
+            }
+        }
+        transport.onConnectionLost = {
+            runOnUiThread {
+                tallyFrame.tallyState = "lost"
+                tallyPill.text = "⚠ OBS LOST"
+                tallyPill.background = pillBg("#B45309", "#FCD34D")
+                tallyPill.setTextColor(Color.WHITE)
+                lastTallyState = "lost"
+            }
+        }
+        transport.onAuthError = { reason ->
+            runOnUiThread {
+                if (!authPromptVisible) {
+                    authPromptVisible = true
+                    showHubDialog(reason)
+                }
             }
         }
         intercom.onHeadsetChanged = { hasEar ->
@@ -1078,13 +1137,13 @@ class MainActivity : AppCompatActivity() {
         })
 
         intercom.start()
-        transport.start(currentHubHost)
+        transport.start(currentHubHost, currentHubPin)
     }
 
     @SuppressLint("ClickableViewAccessibility")
     private fun rebuildCustomSceneBar(roster: JSONObject) {
         customSceneRow.removeAllViews()
-        if (!roster.optBoolean("allowMobileSceneSwitch", true)) {
+        if (!roster.optBoolean("allowMobileSceneSwitch", false)) {
             hasScenesLoaded = false
             applyHudVisibility()
             return

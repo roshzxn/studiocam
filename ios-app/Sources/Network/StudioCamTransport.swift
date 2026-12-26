@@ -4,9 +4,13 @@ import UIKit
 import Darwin
 
 final class StudioCamTransport: ObservableObject {
-    @Published var hubHost: String = UserDefaults.standard.string(forKey: "hubHost") ?? "192.168.1.98"
+    @Published var hubHost: String = UserDefaults.standard.string(forKey: "hubHost") ?? ""
+    @Published var pairingPin: String = UserDefaults.standard.string(forKey: "pairingPin") ?? ""
     @Published var isControlConnected = false
     @Published var isMediaConnected = false
+    @Published var isConnectionLost = false
+    @Published var authErrorReason: String?
+    @Published var discoveredHubs: [String: String] = [:]
     @Published var tallyState: TallyState = .standby
     @Published var programScene: String = ""
     @Published var previewScene: String = ""
@@ -32,29 +36,47 @@ final class StudioCamTransport: ObservableObject {
     private let sendQueue = DispatchQueue(label: "studiocam.tx", qos: .userInteractive)
     private var rxControlBuf = Data()
     private var controlReadyOnSendQueue = false
-    private var activeHostOnSendQueue = UserDefaults.standard.string(forKey: "hubHost") ?? "192.168.1.98"
+    private var activeHostOnSendQueue = UserDefaults.standard.string(forKey: "hubHost") ?? ""
+    private var activePinOnSendQueue = UserDefaults.standard.string(forKey: "pairingPin") ?? ""
+    private var controlGeneration: UInt64 = 0
+    private var hasEverConnectedControl = false
+    private var lastControlRxDate = Date.distantPast
+    private var heartbeatTimer: DispatchSourceTimer?
 
     func startServersAndConnect(deviceName: String, headsetConnected: Bool = false) {
         self.deviceName = deviceName
         self.initialHeadsetConnected = headsetConnected
-        let host = hubHost
+        let host = hubHost.trimmingCharacters(in: .whitespacesAndNewlines)
+        let pin = pairingPin.trimmingCharacters(in: .whitespacesAndNewlines)
         sendQueue.async { [weak self] in
-            self?.activeHostOnSendQueue = host
+            guard let self = self else { return }
+            self.activeHostOnSendQueue = host
+            self.activePinOnSendQueue = pin
+            self.startHeartbeatTimerOnSendQueue()
+            self.connectControl(host: host.isEmpty ? "127.0.0.1" : host, port: 47471)
         }
         startMediaTcpListener(port: 47470)
         startIntercomUdpListener(port: 47472)
         startDiscoveryListener()
-        connectControl(host: host, port: 47471)
     }
 
-    func updateHubHost(_ host: String) {
-        hubHost = host
-        UserDefaults.standard.set(host, forKey: "hubHost")
+    func updateHubHost(_ host: String, pin: String? = nil) {
+        let cleanHost = host.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cleanPin = (pin ?? pairingPin).trimmingCharacters(in: .whitespacesAndNewlines)
+        hubHost = cleanHost
+        pairingPin = cleanPin
+        authErrorReason = nil
+        UserDefaults.standard.set(cleanHost, forKey: "hubHost")
+        UserDefaults.standard.set(cleanPin, forKey: "pairingPin")
         sendQueue.async { [weak self] in
-            self?.activeHostOnSendQueue = host
-            self?.controlReadyOnSendQueue = false
-            self?.controlConn?.cancel()
-            self?.connectControl(host: host, port: 47471)
+            guard let self = self else { return }
+            self.activeHostOnSendQueue = cleanHost
+            self.activePinOnSendQueue = cleanPin
+            self.controlReadyOnSendQueue = false
+            self.controlGeneration &+= 1
+            self.controlConn?.cancel()
+            self.controlConn = nil
+            self.connectControl(host: cleanHost.isEmpty ? "127.0.0.1" : cleanHost, port: 47471)
         }
     }
 
@@ -124,9 +146,11 @@ final class StudioCamTransport: ObservableObject {
                     let ipCStr = inet_ntoa(sender.sin_addr)
                     if let ipCStr = ipCStr {
                         let ip = String(cString: ipCStr)
+                        let hostName = (obj["hostName"] as? String) ?? ip
                         if !ip.hasPrefix("127.") {
                             DispatchQueue.main.async {
-                                if !self.isControlConnected && ip != self.hubHost {
+                                self.discoveredHubs[ip] = hostName
+                                if !self.isControlConnected && (self.hubHost.isEmpty || ip != self.hubHost) {
                                     self.updateHubHost(ip)
                                 }
                             }
@@ -208,47 +232,125 @@ final class StudioCamTransport: ObservableObject {
         }
     }
 
+    private func startHeartbeatTimerOnSendQueue() {
+        heartbeatTimer?.cancel()
+        let timer = DispatchSource.makeTimerSource(queue: sendQueue)
+        timer.schedule(deadline: .now() + 2.5, repeating: 2.5)
+        timer.setEventHandler { [weak self] in
+            guard let self = self else { return }
+            if self.controlReadyOnSendQueue {
+                let ts = Int(Date().timeIntervalSince1970 * 1000)
+                self.sendControlJson(["type": "ping", "ts": ts])
+                if Date().timeIntervalSince(self.lastControlRxDate) > 6.5 {
+                    self.markControlDisconnectedAndScheduleReconnect(host: self.activeHostOnSendQueue.isEmpty ? "127.0.0.1" : self.activeHostOnSendQueue, port: 47471)
+                }
+            } else if self.activeHostOnSendQueue.isEmpty {
+                self.discoverHub()
+            }
+        }
+        timer.resume()
+        heartbeatTimer = timer
+    }
+
+    private func markControlDisconnectedAndScheduleReconnect(host: String, port: UInt16) {
+        controlReadyOnSendQueue = false
+        controlGeneration &+= 1
+        let gen = controlGeneration
+        controlConn?.cancel()
+        controlConn = nil
+        let wasConnected = hasEverConnectedControl
+        DispatchQueue.main.async {
+            self.isControlConnected = false
+            if wasConnected {
+                self.isConnectionLost = true
+                self.tallyState = .standby
+            }
+        }
+        scheduleControlReconnect(host: host, port: port, gen: gen)
+    }
+
+    private func scheduleControlReconnect(host: String, port: UInt16, gen: UInt64) {
+        sendQueue.asyncAfter(deadline: .now() + 2.0) { [weak self] in
+            guard let self = self, self.controlGeneration == gen else { return }
+            let target = self.activeHostOnSendQueue.isEmpty ? host : self.activeHostOnSendQueue
+            self.connectControl(host: target.isEmpty ? "127.0.0.1" : target, port: port)
+        }
+    }
+
     private func connectControl(host: String, port: UInt16) {
-        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: NWEndpoint.Port(rawValue: port)!)
+        controlGeneration &+= 1
+        let gen = controlGeneration
+        let targetHost = host.isEmpty ? "127.0.0.1" : host
+
+        controlConn?.cancel()
+        intercomUdp?.cancel()
+
+        let endpoint = NWEndpoint.hostPort(host: NWEndpoint.Host(targetHost), port: NWEndpoint.Port(rawValue: port)!)
         let conn = NWConnection(to: endpoint, using: .tcp)
         self.controlConn = conn
 
-        let udp = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(host), port: 47472), using: .udp)
+        let udp = NWConnection(to: NWEndpoint.hostPort(host: NWEndpoint.Host(targetHost), port: 47472), using: .udp)
         udp.start(queue: sendQueue)
         self.intercomUdp = udp
 
         conn.stateUpdateHandler = { [weak self] state in
-            self?.controlReadyOnSendQueue = (state == .ready)
-            DispatchQueue.main.async {
-                self?.isControlConnected = (state == .ready)
-            }
-            if state == .ready {
-                self?.sendHello()
-                self?.readControlLoop(conn)
-            } else if case .failed = state {
-                DispatchQueue.global().asyncAfter(deadline: .now() + 2.0) {
-                    self?.connectControl(host: host, port: port)
+            guard let self = self, self.controlGeneration == gen else { return }
+            switch state {
+            case .ready:
+                self.controlReadyOnSendQueue = true
+                self.hasEverConnectedControl = true
+                self.lastControlRxDate = Date()
+                self.rxControlBuf.removeAll(keepingCapacity: true)
+                DispatchQueue.main.async {
+                    self.isControlConnected = true
+                    self.isConnectionLost = false
+                    self.authErrorReason = nil
                 }
+                self.sendHello()
+                self.readControlLoop(conn, gen: gen, host: targetHost, port: port)
+            case .waiting, .failed, .cancelled:
+                // Reconnect on clean close, OBS not yet running (.waiting), or drop (#16)
+                self.markControlDisconnectedAndScheduleReconnect(host: targetHost, port: port)
+            default:
+                break
             }
         }
         conn.start(queue: sendQueue)
     }
 
-    private func readControlLoop(_ conn: NWConnection) {
+    private func readControlLoop(_ conn: NWConnection, gen: UInt64, host: String, port: UInt16) {
         conn.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] data, _, isComplete, err in
-            guard let self = self else { return }
-            if let data = data {
+            guard let self = self, self.controlGeneration == gen else { return }
+            if let data = data, !data.isEmpty {
+                self.lastControlRxDate = Date()
                 self.rxControlBuf.append(data)
                 while let nlRange = self.rxControlBuf.firstRange(of: Data([0x0A])) {
                     let line = self.rxControlBuf.subdata(in: 0..<nlRange.lowerBound)
                     self.rxControlBuf.removeSubrange(0..<nlRange.upperBound)
                     if !line.isEmpty {
+                        if let obj = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
+                           let msgType = obj["type"] as? String {
+                            if msgType == "ping" {
+                                self.sendControlJson(["type": "pong", "ts": obj["ts"] ?? 0])
+                                continue
+                            } else if msgType == "pong" {
+                                continue
+                            } else if msgType == "auth_error" {
+                                let reason = (obj["reason"] as? String) ?? "Invalid StudioCam PIN"
+                                DispatchQueue.main.async {
+                                    self.authErrorReason = reason
+                                }
+                            }
+                        }
                         self.onControlMessage?(line)
                     }
                 }
             }
-            if !isComplete && err == nil {
-                self.readControlLoop(conn)
+            if isComplete || err != nil {
+                // OBS closed or Wi-Fi dropped; trigger clean reconnect (#16)
+                self.markControlDisconnectedAndScheduleReconnect(host: host, port: port)
+            } else {
+                self.readControlLoop(conn, gen: gen, host: host, port: port)
             }
         }
     }
@@ -266,6 +368,7 @@ final class StudioCamTransport: ObservableObject {
         sendControlJson([
             "type": "hello",
             "role": "camera",
+            "pin": activePinOnSendQueue,
             "deviceId": deviceId,
             "name": deviceName,
             "os": "ios",

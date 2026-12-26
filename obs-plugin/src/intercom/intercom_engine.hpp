@@ -10,8 +10,10 @@
 #include <opus/opus.h>
 #include <atomic>
 #include <cstdint>
+#include <deque>
 #include <functional>
 #include <mutex>
+#include <unordered_set>
 #include <vector>
 
 namespace studiocam {
@@ -78,6 +80,8 @@ private:
     double resamp_pos_ = 0.0;
 
     QByteArray pcm_accum_;
+    std::deque<uint64_t> rx_seen_order_;
+    std::unordered_set<uint64_t> rx_seen_set_;
     std::atomic<bool> ptt_active_{false};
     std::atomic<uint32_t> target_cam_id_{0};
     std::atomic<float> input_gain_{1.2f};

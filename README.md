@@ -24,8 +24,9 @@ StudioCam evolves the open-source `droidcam-obs-plugin` architecture into a comp
 | Capability | Details |
 | :--- | :--- |
 | **100% Native OBS Dock** | Single **StudioCam Pro Console** dock inside OBS Studio — shows LAN IP, live tally banner (`ON AIR` / `REC` / `STANDBY`), Studio Mode `CUT / TRANS`, connected phone telemetry, camera controls, and scene shortcuts. |
-| **Isolated Director Mic (IFB)** | Select any **Custom Microphone & Headset** right inside OBS Dock with **Gain**, **Noise Gate**, live **Peak/VU Meter**, **Hold-to-Talk**, **Latch**, **Per-Camera Talk**, and global OBS **Push-to-Talk Hotkey** (`Settings → Hotkeys`). Routed separately over Opus (`UDP 47472` + USB TCP relay) so it **never** leaks into your broadcast stream audio. |
-| **Broadcast Tally & Visual Cues** | Recursive Program / Preview / Standby tally resolver supporting OBS Groups, Nested Scenes, item visibility checks, and Studio Mode transitions. Sends silent visual cues (`ZOOM IN`, `WIDER`, `PAN L/R`, `FOCUS`, `GOING LIVE`, or custom typed cues) with phone vibration and 1-tap `👍 COPY` acknowledgments. |
+| **Isolated Director Mic (IFB)** | Select any **Custom Microphone & Headset** right inside OBS Dock with **Gain**, **Noise Gate**, live **Peak/VU Meter**, **Hold-to-Talk**, **Latch**, **Per-Camera Talk**, and global OBS **Push-to-Talk Hotkey** (`Settings → Hotkeys`). Routed separately over Opus (`UDP 47472` + USB TCP relay) with `(srcCamId, seq)` deduplication so it **never** plays twice or leaks into your broadcast stream audio. |
+| **Broadcast Tally & Visual Cues** | Recursive Program / Preview / Standby tally resolver supporting OBS Groups, Nested Scenes, live `transition_start` / `transition_stop` tracking, and Studio Mode transitions, plus heartbeat liveness (`OBS CONNECTION LOST` alert on drops). Sends silent visual cues (`ZOOM IN`, `WIDER`, `PAN L/R`, `FOCUS`, `GOING LIVE`, or custom typed cues) with phone vibration and 1-tap `👍 COPY` acknowledgments. |
+| **Pairing PIN & Safe Scene Control** | Every Wi-Fi / USB client must pair using the random 6-digit PIN shown in OBS Dock (`Set PIN` / `Copy` / `↻ New PIN`). Mobile Scene Switching is **disabled by default** (`Off by Default`) until enabled in the Dock. |
 | **Selectable Scene Changer** | Check any subset of OBS scenes directly inside the OBS Dock, assign custom button labels, and switch live/preview scenes right from the Android or iPhone viewfinder. |
 | **Pause & Deactivate in OBS** | Tapping **PAUSE** on the phone keeps the viewfinder & intercom alive while automatically hiding/deactivating the source in OBS (or switching to a configured fallback scene). Tapping **▶ PLAY** restores visibility and forces an instant IDR keyframe. |
 | **GPU Color & Auto-Framing** | Built-in `studiocam_fx` OBS effect filter with 3D `.cube` LUT grading, exposure/contrast/saturation/warmth/tint sliders, and spring-damped **Virtual PTZ Face Auto-Framing**. |
@@ -83,7 +84,19 @@ studiocam/
 
 ### 1. Build & Install the OBS Studio Plugin (Linux)
 
-> Tested against **OBS Studio 33.0.3**, **Qt6**, **FFmpeg**, **libopus**, **libusbmuxd**, and **libimobiledevice**.
+> Tested against **OBS Studio 32+/33+**, **Qt6** (`qt6-base`, `qt6-multimedia`), **SIMDe** (`libsimde-dev` / `simde`), **FFmpeg**, **libopus**, **libusbmuxd**, and **libimobiledevice**.
+
+- **Ubuntu / Debian dependencies:**
+  ```bash
+  sudo apt-get install -y build-essential cmake obs-studio libobs-dev libsimde-dev \
+    qt6-base-dev qt6-multimedia-dev libavcodec-dev libavutil-dev libswscale-dev \
+    libopus-dev libusbmuxd-dev libimobiledevice-dev
+  ```
+- **CachyOS / Arch dependencies:**
+  ```bash
+  sudo pacman -S --needed git base-devel cmake obs-studio qt6-base qt6-multimedia \
+    simde ffmpeg opus libusbmuxd libimobiledevice android-tools jdk17-openjdk
+  ```
 
 ```bash
 cd obs-plugin
@@ -93,7 +106,7 @@ ctest --test-dir build --output-on-failure
 ./install.sh
 ```
 
-Launch OBS Studio, open **Docks → StudioCam Pro Console**, pick your custom Director mic & headset in the Dock, and bind a push-to-talk key in **Settings → Hotkeys → StudioCam Push-to-Talk**.
+Launch OBS Studio, open **Docks → StudioCam Pro Console**, copy the 6-digit **Pairing PIN**, pick your custom Director mic & headset in the Dock, and bind a push-to-talk key in **Settings → Hotkeys → StudioCam Push-to-Talk**.
 
 ### 2. Build & Install the Android App
 

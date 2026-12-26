@@ -51,6 +51,20 @@ final class StudioCamProtocolTests: XCTestCase {
         XCTAssertEqual(usbFrame.count, 16 + 18 + 960)
     }
 
+    func testIntercomDedupRejectsDuplicatePackets() {
+        var dedup = IntercomDedup()
+        let pcm = Data(repeating: 0x11, count: 960)
+        let pkt1 = StudioCamTransport.packIntercomPcmPacket(pcm: pcm, srcCamId: 0, targetCamId: 1, seq: 42, isDirector: true)
+        let pkt1Dup = Data(pkt1)
+        let pkt2 = StudioCamTransport.packIntercomPcmPacket(pcm: pcm, srcCamId: 0, targetCamId: 1, seq: 43, isDirector: true)
+        let pktOtherSrc = StudioCamTransport.packIntercomPcmPacket(pcm: pcm, srcCamId: 2, targetCamId: 1, seq: 42, isDirector: false)
+
+        XCTAssertTrue(dedup.accept(packet: pkt1))
+        XCTAssertFalse(dedup.accept(packet: pkt1Dup))
+        XCTAssertTrue(dedup.accept(packet: pkt2))
+        XCTAssertTrue(dedup.accept(packet: pktOtherSrc))
+    }
+
     func testDecodeRosterWithCustomScenesAndRearLenses() throws {
         let json = """
         {

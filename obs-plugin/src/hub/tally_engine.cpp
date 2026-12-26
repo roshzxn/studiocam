@@ -16,11 +16,13 @@ void TallyEngine::start(TallyCallback on_change) {
     }
     obs_frontend_add_event_callback(frontend_event_cb, this);
     attach_scene_signals();
+    attach_transition_signals();
     refresh();
 }
 
 void TallyEngine::stop() {
     obs_frontend_remove_event_callback(frontend_event_cb, this);
+    detach_transition_signals();
     detach_scene_signals();
     std::lock_guard<std::mutex> lk(mu_);
     running_ = false;
@@ -35,9 +37,48 @@ void TallyEngine::scene_signal_cb(void* param, calldata_t*) {
     static_cast<TallyEngine*>(param)->refresh();
 }
 
+void TallyEngine::transition_start_cb(void* param, calldata_t*) {
+    auto* self = static_cast<TallyEngine*>(param);
+    {
+        std::lock_guard<std::mutex> lk(self->mu_);
+        self->transition_active_ = true;
+        if (self->outgoing_program_sources_.empty()) {
+            self->outgoing_program_sources_ = self->last_settled_program_sources_;
+        }
+    }
+    self->refresh();
+}
+
+void TallyEngine::transition_stop_cb(void* param, calldata_t*) {
+    auto* self = static_cast<TallyEngine*>(param);
+    {
+        std::lock_guard<std::mutex> lk(self->mu_);
+        self->transition_active_ = false;
+        self->outgoing_program_sources_.clear();
+    }
+    self->refresh();
+}
+
 void TallyEngine::on_frontend_event(enum obs_frontend_event event) {
     switch (event) {
-        case OBS_FRONTEND_EVENT_SCENE_CHANGED:
+        case OBS_FRONTEND_EVENT_SCENE_CHANGED: {
+            // In non-Studio Mode, SCENE_CHANGED fires when transition begins; keep outgoing
+            // camera LIVE if active transition is running until transition_stop (#7).
+            if (!obs_frontend_preview_program_mode_active()) {
+                obs_source_t* trans = obs_frontend_get_current_transition();
+                const bool is_running = trans ? obs_transition_is_active(trans) : false;
+                if (trans) obs_source_release(trans);
+                if (is_running) {
+                    std::lock_guard<std::mutex> lk(mu_);
+                    transition_active_ = true;
+                    if (outgoing_program_sources_.empty()) {
+                        outgoing_program_sources_ = last_settled_program_sources_;
+                    }
+                }
+            }
+            refresh();
+            break;
+        }
         case OBS_FRONTEND_EVENT_PREVIEW_SCENE_CHANGED:
         case OBS_FRONTEND_EVENT_STUDIO_MODE_ENABLED:
         case OBS_FRONTEND_EVENT_STUDIO_MODE_DISABLED:
@@ -45,31 +86,75 @@ void TallyEngine::on_frontend_event(enum obs_frontend_event event) {
         case OBS_FRONTEND_EVENT_STREAMING_STOPPED:
         case OBS_FRONTEND_EVENT_RECORDING_STARTED:
         case OBS_FRONTEND_EVENT_RECORDING_STOPPED:
+            refresh();
+            break;
         case OBS_FRONTEND_EVENT_FINISHED_LOADING:
+            attach_scene_signals();
+            attach_transition_signals();
             refresh();
             break;
         case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
         case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
             attach_scene_signals();
+            attach_transition_signals();
             refresh();
             break;
         case OBS_FRONTEND_EVENT_TBAR_VALUE_CHANGED: {
             int pos = obs_frontend_get_tbar_position();
-            transition_active_ = (pos > 0 && pos < 1024);
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                transition_active_ = (pos > 0 && pos < 1024);
+                if (!transition_active_) {
+                    outgoing_program_sources_.clear();
+                } else if (outgoing_program_sources_.empty()) {
+                    outgoing_program_sources_ = last_settled_program_sources_;
+                }
+            }
             refresh();
             break;
         }
         case OBS_FRONTEND_EVENT_TRANSITION_CHANGED:
-            transition_active_ = true;
+            // Changing active transition type does NOT start a transition (#8); just re-hook signals
+            attach_transition_signals();
             refresh();
             break;
         case OBS_FRONTEND_EVENT_TRANSITION_STOPPED:
-            transition_active_ = false;
+            {
+                std::lock_guard<std::mutex> lk(mu_);
+                transition_active_ = false;
+                outgoing_program_sources_.clear();
+            }
             refresh();
             break;
         default:
             break;
     }
+}
+
+void TallyEngine::detach_transition_signals() {
+    if (hooked_transition_) {
+        if (signal_handler_t* sh = obs_source_get_signal_handler(hooked_transition_)) {
+            signal_handler_disconnect(sh, "transition_start", transition_start_cb, this);
+            signal_handler_disconnect(sh, "transition_stop", transition_stop_cb, this);
+        }
+        obs_source_release(hooked_transition_);
+        hooked_transition_ = nullptr;
+    }
+}
+
+void TallyEngine::attach_transition_signals() {
+    detach_transition_signals();
+    obs_source_t* trans = obs_frontend_get_current_transition();
+    if (!trans) return;
+    if (signal_handler_t* sh = obs_source_get_signal_handler(trans)) {
+        signal_handler_connect(sh, "transition_start", transition_start_cb, this);
+        signal_handler_connect(sh, "transition_stop", transition_stop_cb, this);
+    }
+    hooked_transition_ = trans; // retains reference from obs_frontend_get_current_transition
+    const bool active = obs_transition_is_active(trans);
+    std::lock_guard<std::mutex> lk(mu_);
+    transition_active_ = active;
+    if (!active) outgoing_program_sources_.clear();
 }
 
 void TallyEngine::detach_scene_signals() {
@@ -156,11 +241,19 @@ void TallyEngine::collect_visible_sources(obs_source_t* scene_source,
 }
 
 void TallyEngine::refresh() {
+    bool is_trans = false;
+    std::unordered_set<std::string> outgoing;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        is_trans = transition_active_;
+        outgoing = outgoing_program_sources_;
+    }
+
     TallySnapshot snap;
     snap.studio_mode = obs_frontend_preview_program_mode_active();
     snap.streaming = obs_frontend_streaming_active();
     snap.recording = obs_frontend_recording_active();
-    snap.in_transition = transition_active_;
+    snap.in_transition = is_trans;
 
     char** names = obs_frontend_get_scene_names();
     if (names) {
@@ -193,6 +286,12 @@ void TallyEngine::refresh() {
         }
     }
 
+    // Keep outgoing program sources RED during active non-Studio transitions (#7)
+    std::unordered_set<std::string> settled_pgm = program_sources;
+    if (snap.in_transition && !snap.studio_mode) {
+        program_sources.insert(outgoing.begin(), outgoing.end());
+    }
+
     // Merge all active/preview sources
     std::unordered_set<std::string> all_names = program_sources;
     all_names.insert(preview_sources.begin(), preview_sources.end());
@@ -218,6 +317,9 @@ void TallyEngine::refresh() {
     {
         std::lock_guard<std::mutex> lk(mu_);
         current_ = snap;
+        if (!transition_active_) {
+            last_settled_program_sources_ = std::move(settled_pgm);
+        }
         if (running_) cb = callback_;
     }
     if (cb) cb(snap);

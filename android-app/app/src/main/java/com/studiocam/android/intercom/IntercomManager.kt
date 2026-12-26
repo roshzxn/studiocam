@@ -10,10 +10,39 @@ import android.os.Vibrator
 import android.util.Log
 import java.util.concurrent.atomic.AtomicBoolean
 
+class IntercomDedup(private val maxEntries: Int = 128) {
+    private val lock = Any()
+    private val order = ArrayDeque<Long>()
+    private val seen = HashSet<Long>()
+
+    /** Returns true if this (srcCamId, seq) packet has NOT been seen recently (#10). */
+    fun accept(packet: ByteArray): Boolean {
+        if (packet.size <= 18) return false
+        val srcId = ((packet[4].toInt() and 0xFF) shl 24) or
+            ((packet[5].toInt() and 0xFF) shl 16) or
+            ((packet[6].toInt() and 0xFF) shl 8) or
+            (packet[7].toInt() and 0xFF)
+        val seq = ((packet[12].toInt() and 0xFF) shl 24) or
+            ((packet[13].toInt() and 0xFF) shl 16) or
+            ((packet[14].toInt() and 0xFF) shl 8) or
+            (packet[15].toInt() and 0xFF)
+        val key = (srcId.toLong() shl 32) or (seq.toLong() and 0xFFFFFFFFL)
+        synchronized(lock) {
+            if (!seen.add(key)) return false
+            order.addLast(key)
+            if (order.size > maxEntries) {
+                seen.remove(order.removeFirst())
+            }
+            return true
+        }
+    }
+}
+
 class IntercomManager(private val context: Context) {
     private val audioMgr = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val running = AtomicBoolean(false)
     private val pttActive = AtomicBoolean(false)
+    private val dedup = IntercomDedup()
 
     @Volatile var headsetConnected: Boolean = false
         private set
@@ -80,7 +109,7 @@ class IntercomManager(private val context: Context) {
 
     fun receiveIntercomPacket(packet: ByteArray) {
         if (!headsetConnected && !allowSpeakerOverride) return
-        if (packet.size <= 18) return
+        if (!dedup.accept(packet)) return
         val flags = packet[3].toInt()
         if ((flags and 0x08) != 0) {
             val pcmLen = ((packet[16].toInt() and 0xFF) shl 8) or (packet[17].toInt() and 0xFF)

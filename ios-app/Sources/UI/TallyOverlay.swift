@@ -5,10 +5,12 @@ struct TallyOverlay: View {
     let programScene: String
     let previewScene: String
     let isOnAir: Bool
+    let isConnectionLost: Bool
     let cue: DirectorCuePayload?
     let onAckCue: (String) -> Void
 
     private var borderColor: Color {
+        if isConnectionLost { return Color(red: 0.96, green: 0.62, blue: 0.04) }
         switch state {
         case .program: return Color(red: 1.0, green: 0.12, blue: 0.18)
         case .preview: return Color(red: 0.0, green: 0.90, blue: 0.46)
@@ -17,6 +19,7 @@ struct TallyOverlay: View {
     }
 
     private var pillLabel: String {
+        if isConnectionLost { return "⚠ OBS CONNECTION LOST — TALLY STALE" }
         switch state {
         case .program:
             let air = isOnAir ? "ON AIR" : "LIVE"
@@ -31,8 +34,8 @@ struct TallyOverlay: View {
     var body: some View {
         ZStack {
             RoundedRectangle(cornerRadius: 14)
-                .strokeBorder(borderColor, lineWidth: state == .standby ? 3 : 8)
-                .shadow(color: state == .standby ? .clear : borderColor.opacity(0.65), radius: 12)
+                .strokeBorder(borderColor, lineWidth: (state == .standby && !isConnectionLost) ? 3 : 8)
+                .shadow(color: (state == .standby && !isConnectionLost) ? .clear : borderColor.opacity(0.65), radius: 12)
                 .ignoresSafeArea()
 
             VStack {
@@ -42,7 +45,7 @@ struct TallyOverlay: View {
                         .padding(.horizontal, 14)
                         .padding(.vertical, 6)
                         .background(borderColor)
-                        .foregroundColor(state == .preview ? .black : .white)
+                        .foregroundColor((state == .preview && !isConnectionLost) ? .black : .white)
                         .clipShape(Capsule())
                     Spacer()
                 }

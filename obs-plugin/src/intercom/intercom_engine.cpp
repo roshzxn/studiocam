@@ -252,6 +252,11 @@ void IntercomEngine::handle_incoming_packet(const uint8_t* data, size_t len, con
     if (!decode_intercom_header(data, len, hdr)) return;
 
     const bool is_director = (hdr.flags & 0x02) != 0;
+    // Prevent OBS Director loopback freeze when talking to USB/localhost cameras (#1)
+    if (is_director && hdr.src_cam_id == 0 && sender.isLoopback()) {
+        return;
+    }
+
     if (is_director && !sender.isNull()) {
         std::lock_guard<std::mutex> lk(mu_);
         last_director_addr_ = sender;
@@ -261,6 +266,19 @@ void IntercomEngine::handle_incoming_packet(const uint8_t* data, size_t len, con
     if (is_director) {
         route_packet_to_targets(data, len, hdr.src_cam_id, hdr.target_cam_id);
     } else {
+        // Drop duplicate incoming packets arriving via both UDP and TCP relay (#10)
+        const uint64_t dedup_key = (static_cast<uint64_t>(hdr.src_cam_id) << 32) | hdr.seq;
+        {
+            std::lock_guard<std::mutex> lk(mu_);
+            if (rx_seen_set_.count(dedup_key)) return;
+            rx_seen_set_.insert(dedup_key);
+            rx_seen_order_.push_back(dedup_key);
+            if (rx_seen_order_.size() > 128) {
+                rx_seen_set_.erase(rx_seen_order_.front());
+                rx_seen_order_.pop_front();
+            }
+        }
+
         if ((hdr.flags & 0x08) != 0) {
             if (spk_io_) {
                 spk_io_->write(reinterpret_cast<const char*>(data + sizeof(IntercomUdpHeader)), hdr.opus_len);
@@ -270,7 +288,8 @@ void IntercomEngine::handle_incoming_packet(const uint8_t* data, size_t len, con
             decode_and_play_local(data + sizeof(IntercomUdpHeader), hdr.opus_len, hdr.src_cam_id);
         }
         std::lock_guard<std::mutex> lk(mu_);
-        if (udp_ && !last_director_addr_.isNull() && last_director_port_ != 0) {
+        if (udp_ && !last_director_addr_.isNull() && last_director_port_ != 0 &&
+            !(last_director_addr_.isLoopback() && last_director_port_ == udp_port_)) {
             udp_->writeDatagram(reinterpret_cast<const char*>(data), static_cast<qint64>(len),
                                 last_director_addr_, last_director_port_);
         }
@@ -318,7 +337,7 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
         }
     }
 
-    // 2. Also send over Wi-Fi UDP to matched camera(s)
+    // 2. Also send over Wi-Fi UDP to matched camera(s), never looping back to our own port (#1)
     if (!udp_) return;
     const auto cams = CameraHub::instance().cameras();
     for (const auto& cam : cams) {
@@ -326,6 +345,7 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
         if (cam.peer_ip.empty()) continue;
         QHostAddress addr(QString::fromStdString(cam.peer_ip));
         if (addr.isNull()) continue;
+        if (addr.isLoopback() && cam.intercom_udp_port == udp_port_) continue;
 
         if (!android_pkts.empty()) {
             for (const auto& ap : android_pkts) {

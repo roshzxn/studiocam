@@ -6,7 +6,9 @@
 
 #include <QAbstractSocket>
 #include <QAudioDevice>
+#include <QClipboard>
 #include <QGridLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QHostAddress>
 #include <QJsonObject>
@@ -152,9 +154,53 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     body_layout->setContentsMargins(0, 0, 4, 0);
     body_layout->setSpacing(9);
 
-    // --- Section A: Connected Cameras ---
+    // --- Section A: Connected Cameras & Security Pairing PIN ---
     QVBoxLayout* cam_sec_layout = nullptr;
-    auto* cam_sec = makeSectionCard("CONNECTED CAMERAS (AUTO-DISCOVERY :47473 + USB)", body, cam_sec_layout);
+    auto* cam_sec = makeSectionCard("CONNECTED CAMERAS & PAIRING SECURITY (:47471 / :47473 + USB)", body, cam_sec_layout);
+
+    auto* pin_row = new QHBoxLayout();
+    pin_row->setSpacing(5);
+    auto* pin_lbl = new QLabel("Pairing PIN:", cam_sec);
+    pin_lbl->setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 700; background: transparent;");
+    pin_edit_ = new QLineEdit(QString::fromStdString(CameraHub::instance().director_pin()), cam_sec);
+    pin_edit_->setMaxLength(12);
+    pin_edit_->setPlaceholderText("6-digit PIN");
+    pin_edit_->setStyleSheet("background: #070A0F; border: 1px solid #334155; border-radius: 5px; padding: 3px 7px; color: #FACC15; font-family: monospace; font-weight: 800;");
+
+    auto* pin_set_btn = new QPushButton("Set PIN", cam_sec);
+    pin_set_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(pin_set_btn, &QPushButton::clicked, this, [this]() {
+        QString next = pin_edit_->text().trimmed();
+        if (next.length() < 4) {
+            showAlert(AlertSeverity::Warning, "Pairing PIN must be at least 4 characters.");
+            return;
+        }
+        CameraHub::instance().set_director_pin(next.toStdString());
+        showAlert(AlertSeverity::Success, QString("Updated StudioCam Pairing PIN to %1").arg(next));
+    });
+    auto* pin_copy_btn = new QPushButton("Copy", cam_sec);
+    pin_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(pin_copy_btn, &QPushButton::clicked, this, [this]() {
+        if (QClipboard* cb = QGuiApplication::clipboard()) {
+            cb->setText(pin_edit_->text());
+        }
+        showAlert(AlertSeverity::Info, QString("Copied Pairing PIN (%1) to clipboard").arg(pin_edit_->text()));
+    });
+    auto* pin_regen_btn = new QPushButton("↻", cam_sec);
+    pin_regen_btn->setFixedWidth(26);
+    pin_regen_btn->setToolTip("Generate new random 6-digit Pairing PIN");
+    connect(pin_regen_btn, &QPushButton::clicked, this, [this]() {
+        QString next = QString::fromStdString(CameraHub::instance().regenerate_director_pin());
+        pin_edit_->setText(next);
+        showAlert(AlertSeverity::Warning, QString("Generated new Pairing PIN: %1 (update phones to reconnect)").arg(next));
+    });
+
+    pin_row->addWidget(pin_lbl);
+    pin_row->addWidget(pin_edit_, 1);
+    pin_row->addWidget(pin_set_btn);
+    pin_row->addWidget(pin_copy_btn);
+    pin_row->addWidget(pin_regen_btn);
+    cam_sec_layout->addLayout(pin_row);
 
     cards_layout_ = new QVBoxLayout();
     cards_layout_->setSpacing(6);
@@ -430,7 +476,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     custom_chips_layout_->setSpacing(4);
     custom_layout->addLayout(custom_chips_layout_);
 
-    allow_mobile_switch_cb_ = new QCheckBox("Sync Checked Scenes to Mobile Scene Changer", custom_card);
+    allow_mobile_switch_cb_ = new QCheckBox("Allow Cameramen to Switch Scenes from Phones (Off by Default)", custom_card);
     allow_mobile_switch_cb_->setChecked(CameraHub::instance().allow_mobile_scene_switch());
     connect(allow_mobile_switch_cb_, &QCheckBox::toggled, this, [](bool checked) {
         CameraHub::instance().set_allow_mobile_scene_switch(checked);
@@ -629,10 +675,77 @@ void StudioCamDock::rebuildCameraCards() {
         const std::string dev_id = c.device_id;
         connect(name_btn, &QPushButton::clicked, this, [this, dev_id]() { selectCamera(dev_id); });
 
+        const uint32_t cid = c.cam_id;
+        auto* add_btn = new QPushButton("➕ Scene", card);
+        add_btn->setFixedHeight(20);
+        add_btn->setToolTip("Add this camera directly to the current OBS scene and link tally");
+        add_btn->setStyleSheet("background: #065F46; color: #ECFDF5; border: 1px solid #10B981; border-radius: 9px; padding: 1px 7px; font-size: 10px; font-weight: 700;");
+        const std::string cam_name = c.name;
+        const std::string cam_ip = c.peer_ip;
+        const std::string cam_src_name = c.source_name;
+        connect(add_btn, &QPushButton::clicked, this, [this, dev_id, cid, cam_name, cam_ip, cam_src_name]() {
+            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            if (!scene_src) {
+                showAlert(AlertSeverity::Warning, "No active OBS scene selected.");
+                return;
+            }
+            obs_scene_t* scene = obs_scene_from_source(scene_src);
+            if (!scene) {
+                obs_source_release(scene_src);
+                showAlert(AlertSeverity::Warning, "Current view is not a valid OBS scene.");
+                return;
+            }
+
+            std::string desired = !cam_src_name.empty() ? cam_src_name : ("StudioCam #" + std::to_string(cid) + " " + cam_name);
+            obs_source_t* existing = obs_get_source_by_name(desired.c_str());
+            if (existing && std::string(obs_source_get_id(existing)) != "studiocam_obs") {
+                obs_source_release(existing);
+                existing = nullptr;
+                desired = "StudioCam #" + std::to_string(cid) + " " + cam_name + " (" + dev_id.substr(0, 4) + ")";
+            }
+
+            obs_data_t* settings = obs_data_create();
+            obs_data_set_string(settings, "device_id", dev_id.c_str());
+            if (!cam_ip.empty()) {
+                obs_data_set_string(settings, "wifi_ip", cam_ip.c_str());
+            }
+            obs_data_set_int(settings, "media_port", 47470);
+            obs_data_set_bool(settings, "use_hw", true);
+            obs_data_set_bool(settings, "activated", true);
+
+            obs_source_t* cam_src = existing;
+            if (!cam_src) {
+                cam_src = obs_source_create("studiocam_obs", desired.c_str(), settings, nullptr);
+            } else {
+                obs_source_update(cam_src, settings);
+            }
+            obs_data_release(settings);
+
+            if (cam_src) {
+                const char* actual_name = obs_source_get_name(cam_src);
+                if (!obs_scene_find_source(scene, actual_name)) {
+                    obs_scene_add(scene, cam_src);
+                }
+                obs_source_set_enabled(cam_src, true);
+                if (actual_name && actual_name[0]) {
+                    CameraHub::instance().bind_device_to_source(dev_id, actual_name);
+                }
+                showAlert(AlertSeverity::Success,
+                    QString("Added '%1' to scene '%2' (%3).")
+                        .arg(QString::fromUtf8(actual_name ? actual_name : desired.c_str()),
+                             QString::fromUtf8(obs_source_get_name(scene_src)),
+                             QString::fromStdString(cam_ip.empty() ? "USB" : cam_ip)));
+                obs_source_release(cam_src);
+            } else {
+                showAlert(AlertSeverity::Critical, "Failed to create StudioCam source.");
+            }
+            obs_source_release(scene_src);
+            refreshRoster();
+        });
+
         auto* talk_pick_btn = new QPushButton("🎙 Talk", card);
         talk_pick_btn->setFixedHeight(20);
         talk_pick_btn->setStyleSheet("background: #1E293B; border: 1px solid #334155; border-radius: 9px; padding: 1px 7px; font-size: 10px;");
-        const uint32_t cid = c.cam_id;
         connect(talk_pick_btn, &QPushButton::clicked, this, [this, dev_id, cid]() {
             selectCamera(dev_id);
             int idx = target_combo_->findData(static_cast<uint>(cid));
@@ -644,6 +757,7 @@ void StudioCamDock::rebuildCameraCards() {
             .arg(c.video_paused ? "#F59E0B" : tally_color, c.video_paused ? "#000000" : tally_fg));
 
         row1->addWidget(name_btn, 1);
+        row1->addWidget(add_btn);
         row1->addWidget(talk_pick_btn);
         row1->addWidget(tally_badge);
         cv->addLayout(row1);
@@ -652,8 +766,9 @@ void StudioCamDock::rebuildCameraCards() {
         QString hs = c.headset_connected ? "🎧 Ear Ready" : "🔇 Cues Only";
         QString hs_col = c.headset_connected ? "#10B981" : "#F59E0B";
         QString bat_col = (c.battery_pct >= 0 && c.battery_pct <= 20) ? "#EF4444" : "#94A3B8";
-        auto* meta = new QLabel(QString("<span style='color:%1;font-weight:700;'>%2</span> • <span style='color:%3;'>🔋 %4%</span> • %5 • %6")
-            .arg(hs_col, hs, bat_col)
+        QString src_tag = c.source_name.empty() ? "Unlinked" : QString("🔗 %1").arg(QString::fromStdString(c.source_name));
+        auto* meta = new QLabel(QString("<span style='color:%1;font-weight:700;'>%2</span> • %3 • <span style='color:%4;'>🔋 %5%</span> • %6 • %7")
+            .arg(hs_col, hs, src_tag, bat_col)
             .arg(c.battery_pct)
             .arg(QString::fromStdString(c.thermal))
             .arg(QString::fromStdString(c.peer_ip.empty() ? "USB" : c.peer_ip)), card);
@@ -916,17 +1031,24 @@ void StudioCamDock::onAddToSceneClicked() {
         obs_data_set_string(settings, "device_id", rec.device_id.c_str());
         obs_data_set_string(settings, "wifi_ip", rec.peer_ip.c_str());
         obs_data_set_bool(settings, "enable_audio", false);
-        obs_source_t* cam_src = obs_source_create("studiocam_obs", rec.name.c_str(), settings, nullptr);
+        const std::string desired = !rec.source_name.empty()
+            ? rec.source_name
+            : ("StudioCam #" + std::to_string(rec.cam_id) + " " + rec.name);
+        obs_source_t* cam_src = obs_source_create("studiocam_obs", desired.c_str(), settings, nullptr);
         if (cam_src) {
+            const char* actual_name = obs_source_get_name(cam_src);
             obs_scene_add(scene, cam_src);
             obs_source_t* fx = obs_source_create("studiocam_fx", "StudioCam Pro FX", nullptr, nullptr);
             if (fx) {
                 obs_source_filter_add(cam_src, fx);
                 obs_source_release(fx);
             }
+            if (actual_name && actual_name[0]) {
+                CameraHub::instance().bind_device_to_source(rec.device_id, actual_name);
+            }
+            showAlert(AlertSeverity::Success, QString("Added '%1' + StudioCam FX to current scene")
+                .arg(QString::fromUtf8(actual_name ? actual_name : desired.c_str())));
             obs_source_release(cam_src);
-            CameraHub::instance().bind_device_to_source(rec.device_id, rec.name);
-            showAlert(AlertSeverity::Success, QString("Added '%1' + StudioCam FX to current scene").arg(QString::fromStdString(rec.name)));
         }
         obs_data_release(settings);
     }

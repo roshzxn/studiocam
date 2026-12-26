@@ -6,32 +6,59 @@ set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)
 set(CMAKE_POSITION_INDEPENDENT_CODE ON)
 
-# Local extracted -dev sysroot (when system -dev packages aren't installed globally)
+# Optional local extracted -dev sysroot (fallback when system -dev packages aren't installed globally)
 set(LOCAL_DEPS_ROOT "${CMAKE_CURRENT_SOURCE_DIR}/../.deps/root")
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets Network)
+find_package(Qt6 COMPONENTS Multimedia QUIET)
 
-# Locate OBS Studio headers & libraries (/usr/local from OBS 33.0.3 build)
+# Locate OBS Studio headers & libraries across Ubuntu/Debian, CachyOS/Arch, and /usr/local builds
 find_path(OBS_INCLUDE_DIR obs.h PATHS /usr/local/include/obs /usr/include/obs REQUIRED)
-find_library(OBS_LIB NAMES obs libobs.so.30 PATHS /usr/local/lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu REQUIRED)
-find_library(OBS_FRONTEND_LIB NAMES obs-frontend-api libobs-frontend-api.so.30 PATHS /usr/local/lib/x86_64-linux-gnu /usr/lib/x86_64-linux-gnu REQUIRED)
+find_library(OBS_LIB NAMES obs libobs.so.30 libobs.so.0
+    PATHS /usr/local/lib /usr/local/lib/x86_64-linux-gnu /usr/lib /usr/lib/x86_64-linux-gnu REQUIRED)
+find_library(OBS_FRONTEND_LIB NAMES obs-frontend-api libobs-frontend-api.so.30 libobs-frontend-api.so.0
+    PATHS /usr/local/lib /usr/local/lib/x86_64-linux-gnu /usr/lib /usr/lib/x86_64-linux-gnu REQUIRED)
 
-# Headers from local .deps or system
+# SIMDe headers required by OBS sse-intrin.h on clean systems
+find_path(SIMDE_INCLUDE_DIR simde/x86/sse2.h
+    PATHS "${LOCAL_DEPS_ROOT}/usr/include" /usr/include /usr/local/include)
+
+# Qt6 Multimedia include fallback when only runtime libQt6Multimedia.so is installed
 set(DEPS_INCLUDES
     "${LOCAL_DEPS_ROOT}/usr/include"
     "${LOCAL_DEPS_ROOT}/usr/include/x86_64-linux-gnu"
     "${LOCAL_DEPS_ROOT}/usr/include/x86_64-linux-gnu/qt6"
     "${LOCAL_DEPS_ROOT}/usr/include/x86_64-linux-gnu/qt6/QtMultimedia"
+    /usr/include/qt6
+    /usr/include/qt6/QtMultimedia
+    /usr/include/x86_64-linux-gnu/qt6
+    /usr/include/x86_64-linux-gnu/qt6/QtMultimedia
 )
+if(SIMDE_INCLUDE_DIR)
+    list(PREPEND DEPS_INCLUDES "${SIMDE_INCLUDE_DIR}")
+endif()
 
-# Resolve runtime shared libraries directly (works without global -dev .so symlinks)
-find_library(QT6_MULTIMEDIA_LIB NAMES Qt6Multimedia libQt6Multimedia.so.6 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
-find_library(AVCODEC_LIB NAMES avcodec libavcodec.so.62 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
-find_library(AVUTIL_LIB NAMES avutil libavutil.so.60 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
-find_library(SWSCALE_LIB NAMES swscale libswscale.so.9 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
-find_library(OPUS_LIB NAMES opus libopus.so.0 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
-find_library(USBMUXD_LIB NAMES usbmuxd-2.0 libusbmuxd-2.0.so.7 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
-find_library(IMOBILEDEV_LIB NAMES imobiledevice-1.0 libimobiledevice-1.0.so.6 PATHS /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+if(TARGET Qt6::Multimedia)
+    set(QT6_MULTIMEDIA_TARGET Qt6::Multimedia)
+else()
+    find_library(QT6_MULTIMEDIA_LIB NAMES Qt6Multimedia libQt6Multimedia.so.6
+        PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+    set(QT6_MULTIMEDIA_TARGET "${QT6_MULTIMEDIA_LIB}")
+endif()
+
+# Resolve FFmpeg, Opus, and iOS USB libraries across Ubuntu/Debian & Arch/CachyOS
+find_library(AVCODEC_LIB NAMES avcodec libavcodec.so.62 libavcodec.so.61 libavcodec.so.60
+    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+find_library(AVUTIL_LIB NAMES avutil libavutil.so.60 libavutil.so.59 libavutil.so.58
+    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+find_library(SWSCALE_LIB NAMES swscale libswscale.so.9 libswscale.so.8 libswscale.so.7
+    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+find_library(OPUS_LIB NAMES opus libopus.so.0
+    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+find_library(USBMUXD_LIB NAMES usbmuxd-2.0 libusbmuxd-2.0.so.7 libusbmuxd-2.0.so.6
+    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
+find_library(IMOBILEDEV_LIB NAMES imobiledevice-1.0 libimobiledevice-1.0.so.6
+    PATHS /usr/lib /usr/lib/x86_64-linux-gnu /usr/local/lib REQUIRED)
 
 add_library(studiocam-obs MODULE
     src/plugin_studiocam.cpp
@@ -65,7 +92,7 @@ target_link_libraries(studiocam-obs PRIVATE
     "${OBS_FRONTEND_LIB}"
     Qt6::Widgets
     Qt6::Network
-    "${QT6_MULTIMEDIA_LIB}"
+    "${QT6_MULTIMEDIA_TARGET}"
     "${AVCODEC_LIB}"
     "${AVUTIL_LIB}"
     "${SWSCALE_LIB}"

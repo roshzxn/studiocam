@@ -32,7 +32,7 @@ struct DirectorView: View {
                                                 "type": "obs_cmd",
                                                 "action": "set_program_scene",
                                                 "scene": scene,
-                                                "pin": "1234"
+                                                "pin": transport.pairingPin
                                             ])
                                         }
                                         .onTapGesture(count: 1) {
@@ -40,7 +40,7 @@ struct DirectorView: View {
                                                 "type": "obs_cmd",
                                                 "action": "set_preview_scene",
                                                 "scene": scene,
-                                                "pin": "1234"
+                                                "pin": transport.pairingPin
                                             ])
                                         }
                                 }

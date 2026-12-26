@@ -1,6 +1,38 @@
 import AVFoundation
 import UIKit
 
+struct IntercomDedup {
+    private var order: [UInt64] = []
+    private var seen: Set<UInt64> = []
+    private let maxEntries: Int
+
+    init(maxEntries: Int = 128) {
+        self.maxEntries = maxEntries
+    }
+
+    /// Returns true if this `(srcCamId, seq)` packet has not been played recently (#10).
+    mutating func accept(packet: Data) -> Bool {
+        guard packet.count > 18 else { return false }
+        let srcId = (UInt32(packet[4]) << 24) |
+            (UInt32(packet[5]) << 16) |
+            (UInt32(packet[6]) << 8) |
+            UInt32(packet[7])
+        let seq = (UInt32(packet[12]) << 24) |
+            (UInt32(packet[13]) << 16) |
+            (UInt32(packet[14]) << 8) |
+            UInt32(packet[15])
+        let key = (UInt64(srcId) << 32) | UInt64(seq)
+        if seen.contains(key) { return false }
+        seen.insert(key)
+        order.append(key)
+        if order.count > maxEntries {
+            let evicted = order.removeFirst()
+            seen.remove(evicted)
+        }
+        return true
+    }
+}
+
 final class IntercomEngine: ObservableObject {
     @Published var mode: IntercomMode = .ifbOneWay
     @Published var headsetConnected: Bool = false
@@ -28,6 +60,7 @@ final class IntercomEngine: ObservableObject {
     private var pttTargetCamId: UInt32 = 0
     private var headsetConnectedCache = false
     private var speakerOverrideCache = false
+    private var dedup = IntercomDedup()
 
     init() {
         NotificationCenter.default.addObserver(
@@ -304,6 +337,11 @@ final class IntercomEngine: ObservableObject {
         guard packet.count > 18 else { return }
         let flags = packet[3]
         guard (flags & 0x08) != 0 else { return } // 48 kHz mono Int16 PCM payload
+
+        stateLock.lock()
+        let accepted = dedup.accept(packet: packet)
+        stateLock.unlock()
+        guard accepted else { return }
 
         // Strict Headset-Only Safety Gate: never play Director audio out of loudspeaker unless explicitly overridden
         guard canPlayIncomingVoice() else {

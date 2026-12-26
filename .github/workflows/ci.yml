@@ -21,6 +21,27 @@ jobs:
       - name: Validate Mock Camera Simulator Syntax
         run: python3 -m py_compile shared-protocol/sim/mock_camera.py
 
+  obs-plugin-build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install OBS Plugin Build Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential cmake pkg-config \
+            obs-studio libobs-dev libsimde-dev \
+            qt6-base-dev qt6-multimedia-dev \
+            libavcodec-dev libavutil-dev libswscale-dev \
+            libopus-dev libusbmuxd-dev libimobiledevice-dev
+      - name: Configure, Build & Test OBS Plugin
+        working-directory: obs-plugin
+        run: |
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build -j"$(nproc)"
+          ctest --test-dir build --output-on-failure
+          test -f build/studiocam-obs.so
+
   android-build:
     runs-on: ubuntu-latest
     steps:

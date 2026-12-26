@@ -48,7 +48,8 @@ struct ClientConn {
     QTcpSocket* sock = nullptr;
     bool is_websocket = false;
     bool ws_handshake_done = false;
-    std::string role; // "camera" | "director"
+    bool authenticated = false;
+    std::string role; // "camera" | "director" | "untrusted"
     std::string device_id;
     uint32_t cam_id = 0;
     QByteArray rx_buf;
@@ -66,7 +67,10 @@ public:
     void save_config();
 
     void set_director_pin(const std::string& pin);
+    std::string director_pin() const;
+    std::string regenerate_director_pin();
     void bind_device_to_source(const std::string& device_id, const std::string& source_name);
+    void unbind_source(const std::string& source_name);
     void update_preview_thumb(const std::string& source_name, const std::string& jpeg_b64);
 
     // Custom scenes & pause policy configured in OBS Dock
@@ -110,10 +114,11 @@ private:
     CameraHub() = default;
     ~CameraHub() override = default;
 
-    void handle_ws_upgrade(ClientConn& c);
-    void handle_json_message(ClientConn& c, const QJsonObject& obj);
+    void handle_ws_upgrade(ClientConn& c, bool& should_close);
+    void handle_json_message(ClientConn& c, const QJsonObject& obj, std::vector<QTcpSocket*>& close_after_unlock);
     void send_json_to(ClientConn& c, const QJsonObject& obj);
     void send_tally_to_camera(ClientConn& c, const CameraRecord& rec, const TallySnapshot& snap);
+    SourceTally resolve_tally_locked(const CameraRecord& rec, const TallySnapshot& snap) const;
     void execute_obs_cmd(const QJsonObject& obj);
     void apply_pause_in_obs(const std::string& device_id, const std::string& source_name, bool paused);
     void release_hidden_items_for(const std::string& device_id);
@@ -126,12 +131,13 @@ private:
     mutable std::mutex mu_;
     std::unordered_map<QTcpSocket*, ClientConn> conns_;
     std::unordered_map<std::string, CameraRecord> cameras_;
+    std::unordered_map<std::string, std::string> source_to_device_;
     std::unordered_map<std::string, uint32_t> id_map_;
     std::unordered_map<std::string, std::vector<obs_sceneitem_t*>> hidden_items_by_dev_;
     std::unordered_map<std::string, std::string> pre_pause_scene_by_dev_;
 
     std::vector<CustomSceneSlot> custom_scenes_;
-    bool allow_mobile_scene_switch_ = true;
+    bool allow_mobile_scene_switch_ = false; // Safe default: cameraman cannot switch live (#15)
     std::string pause_action_ = "deactivate_hide"; // "deactivate_hide" | "switch_fallback_scene"
     std::string pause_fallback_scene_;
     std::string pref_mic_desc_;
@@ -140,7 +146,7 @@ private:
     int pref_gate_x1000_ = 8;
 
     uint32_t next_cam_id_ = 1;
-    std::string director_pin_ = "1234";
+    std::string director_pin_;
 };
 
 } // namespace studiocam

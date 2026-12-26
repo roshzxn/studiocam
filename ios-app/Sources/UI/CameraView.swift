@@ -109,6 +109,7 @@ struct CameraView: View {
                     programScene: transport.programScene,
                     previewScene: transport.previewScene,
                     isOnAir: transport.isOnAir,
+                    isConnectionLost: transport.isConnectionLost,
                     cue: transport.activeCue,
                     onAckCue: { cue in transport.sendCueAck(cue) }
                 )
@@ -180,7 +181,7 @@ struct CameraView: View {
 
                             if showScenesBar,
                                let roster = transport.roster,
-                               (roster.allowMobileSceneSwitch ?? true) {
+                               (roster.allowMobileSceneSwitch ?? false) {
                                 let customSlots: [CustomSceneSlot] = {
                                     if let custom = roster.customScenes, !custom.isEmpty {
                                         return custom
@@ -278,10 +279,24 @@ struct CameraView: View {
             NavigationView {
                 Form {
                     Section("OBS Hub Connection") {
-                        TextField("OBS PC IP", text: $transport.hubHost)
+                        TextField("OBS PC IP (blank = Auto / USB)", text: $transport.hubHost)
                             .keyboardType(.decimalPad)
+                        TextField("Pairing PIN (from OBS Dock)", text: $transport.pairingPin)
+                            .keyboardType(.numberPad)
+                        if let err = transport.authErrorReason {
+                            Text(err).font(.caption).foregroundColor(.red)
+                        }
+                        if !transport.discoveredHubs.isEmpty {
+                            ForEach(Array(transport.discoveredHubs.keys.sorted()), id: \.self) { ip in
+                                Button("Use \(transport.discoveredHubs[ip] ?? ip) (\(ip))") {
+                                    transport.updateHubHost(ip, pin: transport.pairingPin)
+                                }
+                            }
+                        }
                         Button("Auto-Discover OBS PC (UDP)") { transport.discoverHub() }
-                        Button("Reconnect Hub") { transport.updateHubHost(transport.hubHost) }
+                        Button("Connect / Save PIN") {
+                            transport.updateHubHost(transport.hubHost, pin: transport.pairingPin)
+                        }
                     }
                     Section("Video Format") {
                         Toggle("1080p Full HD (Off = 720p)", isOn: $camera.is1080p)

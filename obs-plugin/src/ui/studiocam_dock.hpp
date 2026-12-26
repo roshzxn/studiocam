@@ -58,6 +58,7 @@ private:
     QPushButton* alert_dismiss_btn_ = nullptr;
 
     // Camera roster
+    QLineEdit* pin_edit_ = nullptr;
     QVBoxLayout* cards_layout_ = nullptr;
     QPushButton* add_scene_btn_ = nullptr;
     QPushButton* ping_alert_btn_ = nullptr;
