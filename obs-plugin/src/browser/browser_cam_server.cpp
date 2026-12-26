@@ -16,6 +16,7 @@
 #include <QJsonObject>
 #include <QMetaObject>
 #include <QNetworkInterface>
+#include <QPointer>
 #include <QProcess>
 #include <QSslSocket>
 #include <QUrl>
@@ -27,6 +28,9 @@
 namespace studiocam {
 
 namespace {
+
+constexpr qsizetype MAX_HTTP_HEADER = 64 << 10;
+constexpr qsizetype MAX_WS_MSG = 16 << 20;
 
 QByteArray build_ws_wire_frame(uint8_t opcode, const QByteArray& payload) {
     QByteArray out;
@@ -180,10 +184,14 @@ bool BrowserCamServer::start(uint16_t http_port, uint16_t https_port) {
 void BrowserCamServer::stop() {
     IntercomEngine::instance().set_browser_relay(nullptr);
     std::vector<QTcpSocket*> socks;
+    std::vector<uint64_t> hub_ids;
     for (auto& kv : sessions_) {
         if (kv.first) socks.push_back(kv.first);
+        if (kv.second.hub_conn_id != 0) hub_ids.push_back(kv.second.hub_conn_id);
     }
     sessions_.clear();
+    // The hub shuts down after us, so it must forget these before the sockets are deleted
+    for (uint64_t id : hub_ids) CameraHub::instance().remove_virtual_client(id);
     for (QTcpSocket* s : socks) {
         s->disconnect(this);
         s->abort();
@@ -280,7 +288,10 @@ void BrowserCamServer::onSocketReadyRead() {
 
 void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
     const qsizetype hdr_end = s.rx_buf.indexOf("\r\n\r\n");
-    if (hdr_end < 0) return;
+    if (hdr_end < 0) {
+        if (s.rx_buf.size() > MAX_HTTP_HEADER) close_conn = true;
+        return;
+    }
 
     const QString hdr = QString::fromUtf8(s.rx_buf.left(hdr_end));
     s.rx_buf.remove(0, hdr_end + 4);
@@ -334,8 +345,10 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
                 }
                 send_ws_frame(raw_sock, 0x1, QJsonDocument(obj).toJson(QJsonDocument::Compact));
             },
-            [raw_sock]() {
-                if (raw_sock) raw_sock->close();
+            [guard = QPointer<QTcpSocket>(raw_sock)](bool force) {
+                if (!guard) return;
+                if (force) guard->abort();
+                else guard->close();
             });
         return;
     }
@@ -451,6 +464,10 @@ void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
             for (int i = 0; i < 8; ++i) plen = (plen << 8) | d[2 + i];
             offset = 10;
         }
+        if (plen > static_cast<uint64_t>(MAX_WS_MSG)) {
+            close_conn = true;
+            return;
+        }
         const qsizetype mask_len = masked ? 4 : 0;
         const qsizetype frame_len = offset + mask_len + static_cast<qsizetype>(plen);
         if (avail < frame_len) break;
@@ -495,6 +512,10 @@ void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
             cur.frag_buf = std::move(payload);
         } else {
             cur.frag_buf.append(payload);
+            if (cur.frag_buf.size() > MAX_WS_MSG) {
+                close_conn = true;
+                return;
+            }
         }
         if (!fin) continue;
 
