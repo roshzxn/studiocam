@@ -79,6 +79,8 @@ studiocam/
 
 ## Quick Start
 
+> **On CachyOS / Arch Linux or setting up an AI coding agent?** See [docs/CACHYOS_AGENT_GUIDE.md](docs/CACHYOS_AGENT_GUIDE.md) for CachyOS `pacman` packages, build flags, verification, and `git push` instructions.
+
 ### 1. Build & Install the OBS Studio Plugin (Linux)
 
 > Tested against **OBS Studio 33.0.3**, **Qt6**, **FFmpeg**, **libopus**, **libusbmuxd**, and **libimobiledevice**.
