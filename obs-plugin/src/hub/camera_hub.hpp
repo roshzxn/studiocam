@@ -11,6 +11,7 @@
 #include <QTimer>
 #include <QUdpSocket>
 #include <cstdint>
+#include <functional>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -44,15 +45,22 @@ struct CameraRecord {
     QJsonObject last_cam_settings;
 };
 
+using VirtualSendFn = std::function<void(const QJsonObject&)>;
+using VirtualCloseFn = std::function<void()>;
+
 struct ClientConn {
+    uint64_t conn_id = 0;
     QTcpSocket* sock = nullptr;
     bool is_websocket = false;
     bool ws_handshake_done = false;
     bool authenticated = false;
     std::string role; // "camera" | "director" | "untrusted"
     std::string device_id;
+    std::string virtual_peer_ip;
     uint32_t cam_id = 0;
     QByteArray rx_buf;
+    VirtualSendFn virtual_send;
+    VirtualCloseFn virtual_close;
 };
 
 class CameraHub : public QObject {
@@ -72,6 +80,11 @@ public:
     void bind_device_to_source(const std::string& device_id, const std::string& source_name);
     void unbind_source(const std::string& source_name);
     void update_preview_thumb(const std::string& source_name, const std::string& jpeg_b64);
+
+    // Virtual / Browser WebSocket client bridge (shares exact PIN auth, tally & roster)
+    uint64_t add_virtual_client(const std::string& peer_ip, VirtualSendFn send_fn, VirtualCloseFn close_fn);
+    void process_virtual_json(uint64_t conn_id, const QJsonObject& obj);
+    void remove_virtual_client(uint64_t conn_id);
 
     // Custom scenes & pause policy configured in OBS Dock
     void set_custom_scenes(const std::vector<CustomSceneSlot>& scene_slots);
@@ -115,7 +128,7 @@ private:
     ~CameraHub() override = default;
 
     void handle_ws_upgrade(ClientConn& c, bool& should_close);
-    void handle_json_message(ClientConn& c, const QJsonObject& obj, std::vector<QTcpSocket*>& close_after_unlock);
+    void handle_json_message(ClientConn& c, const QJsonObject& obj, std::vector<VirtualCloseFn>& close_after_unlock);
     void send_json_to(ClientConn& c, const QJsonObject& obj);
     void send_tally_to_camera(ClientConn& c, const CameraRecord& rec, const TallySnapshot& snap);
     SourceTally resolve_tally_locked(const CameraRecord& rec, const TallySnapshot& snap) const;
@@ -129,7 +142,9 @@ private:
     QTimer* beacon_timer_ = nullptr;
     uint16_t hub_port_ = 47471;
     mutable std::mutex mu_;
-    std::unordered_map<QTcpSocket*, ClientConn> conns_;
+    std::unordered_map<uint64_t, ClientConn> conns_;
+    std::unordered_map<QTcpSocket*, uint64_t> sock_to_id_;
+    uint64_t next_conn_id_ = 1;
     std::unordered_map<std::string, CameraRecord> cameras_;
     std::unordered_map<std::string, std::string> source_to_device_;
     std::unordered_map<std::string, uint32_t> id_map_;

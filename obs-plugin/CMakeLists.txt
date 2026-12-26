@@ -75,6 +75,7 @@ add_library(studiocam-obs MODULE
     src/hub/tally_engine.cpp
     src/hub/camera_hub.cpp
     src/intercom/intercom_engine.cpp
+    src/browser/browser_cam_server.cpp
     src/ui/studiocam_dock.cpp
 )
 

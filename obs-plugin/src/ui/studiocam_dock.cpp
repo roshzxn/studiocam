@@ -1,4 +1,5 @@
 #include "studiocam_dock.hpp"
+#include "../browser/browser_cam_server.hpp"
 #include "../effects/studiocam_filter.hpp"
 #include "../hub/camera_hub.hpp"
 #include "../hub/tally_engine.hpp"
@@ -7,6 +8,7 @@
 #include <QAbstractSocket>
 #include <QAudioDevice>
 #include <QClipboard>
+#include <QDesktopServices>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -16,6 +18,7 @@
 #include <QNetworkInterface>
 #include <QScrollArea>
 #include <QTimer>
+#include <QUrl>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <algorithm>
@@ -201,6 +204,36 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     pin_row->addWidget(pin_copy_btn);
     pin_row->addWidget(pin_regen_btn);
     cam_sec_layout->addLayout(pin_row);
+
+    auto* web_row = new QHBoxLayout();
+    web_row->setSpacing(5);
+    const QString lan_ip = detectPrimaryLanIp();
+    const QString web_url = BrowserCamServer::instance().has_tls()
+        ? QString("https://%1:%2").arg(lan_ip).arg(BrowserCamServer::instance().https_port())
+        : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+    browser_url_lbl_ = new QLabel(QString("🌐 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
+    browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
+    browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    auto* web_copy_btn = new QPushButton("Copy URL", cam_sec);
+    web_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(web_copy_btn, &QPushButton::clicked, this, [this]() {
+        const QString lan = detectPrimaryLanIp();
+        const QString u = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
+            : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+        if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u);
+        showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
+    });
+    auto* web_open_btn = new QPushButton("Open", cam_sec);
+    web_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(web_open_btn, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port())));
+    });
+    web_row->addWidget(browser_url_lbl_, 1);
+    web_row->addWidget(web_copy_btn);
+    web_row->addWidget(web_open_btn);
+    cam_sec_layout->addLayout(web_row);
 
     cards_layout_ = new QVBoxLayout();
     cards_layout_->setSpacing(6);
@@ -624,9 +657,12 @@ void StudioCamDock::rebuildCameraCards() {
     ).arg(cams.empty() ? "#1E293B" : "#065F46", cams.empty() ? "#94A3B8" : "#6EE7B7"));
 
     if (cams.empty()) {
+        const QString lan = detectPrimaryLanIp();
         auto* empty = new QLabel(
-            QString("No cameras connected yet.\nOpen StudioCam on Android or iPhone — auto-discovery is active on UDP :47473 (Hub LAN %1:47471).")
-                .arg(detectPrimaryLanIp()),
+            QString("No cameras connected yet.\n• Mobile App: auto-discovery active on UDP :47473 (Hub LAN %1:47471)\n• Browser (Chrome/Safari): open http://localhost:%2 or https://%1:%3")
+                .arg(lan)
+                .arg(BrowserCamServer::instance().http_port())
+                .arg(BrowserCamServer::instance().https_port()),
             this);
         empty->setWordWrap(true);
         empty->setStyleSheet("color: #64748B; padding: 10px; background: #0A0D14; border: 1px dashed #242E42; border-radius: 6px;");

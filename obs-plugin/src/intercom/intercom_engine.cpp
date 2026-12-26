@@ -81,6 +81,11 @@ void IntercomEngine::set_usb_relay(UsbIntercomRelayFn relay_fn) {
     usb_relay_ = std::move(relay_fn);
 }
 
+void IntercomEngine::set_browser_relay(UsbIntercomRelayFn relay_fn) {
+    std::lock_guard<std::mutex> lk(mu_);
+    browser_relay_ = std::move(relay_fn);
+}
+
 void IntercomEngine::set_input_device(const QAudioDevice& dev) {
     bool was_active = ptt_active_.load();
     if (was_active) set_ptt_active(false);
@@ -323,7 +328,7 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
         }
     }
 
-    // 1. Send over TCP media relay (works even if UDP 47472 is blocked by router/firewall!)
+    // 1. Send over TCP media relay & Browser WebSocket relay (works without UDP 47472!)
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (usb_relay_) {
@@ -333,6 +338,15 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
                 }
             } else {
                 usb_relay_(target_cam_id, raw_pkt, len);
+            }
+        }
+        if (browser_relay_) {
+            if (!android_pkts.empty()) {
+                for (const auto& ap : android_pkts) {
+                    browser_relay_(target_cam_id, ap.data(), ap.size());
+                }
+            } else {
+                browser_relay_(target_cam_id, raw_pkt, len);
             }
         }
     }

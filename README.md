@@ -127,6 +127,11 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
   cd ios-app && xcodegen generate && open StudioCam.xcodeproj
   ```
 
+### 4. Use Any Browser (Chrome / Safari) Without Installing an App (`feat/browser-cam`)
+Launch OBS Studio and look at **Browser URL** in **StudioCam Pro Console**:
+- **On the same OBS PC**: open `http://localhost:47474` in Chrome or Firefox (`Open` button in Dock).
+- **On iPhone Safari / Android Chrome / another PC**: open `https://<OBS_LAN_IP>:47475`, accept the auto-generated self-signed TLS cert once (`Advanced → Proceed / Visit Website`), enter your 6-digit **Pairing PIN**, and click **`➕ Scene`** in OBS Dock.
+
 ---
 
 ## Network Ports & USB Transport
@@ -137,6 +142,7 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
 | **TCP / WS `47471`** | JSON / RFC-6455 | `hello`, `tally_state`, `roster_sync` (scenes + cameras), `cam_set`, `director_cue`, `cue_ack`, `obs_cmd` |
 | **UDP `47472`** | Binary (`'S','I'`) | Isolated 48 kHz mono Opus walkie-talkie intercom audio |
 | **UDP `47473`** | JSON Broadcast | Zero-config OBS LAN auto-discovery beacon (`STUDIOCAM_DISCOVER` / `hub_beacon`) |
+| **TCP `47474` / `47475`** | HTTP/WS & HTTPS/WSS | Built-in Browser Camera web UI (`localhost:47474`, `https://<LAN_IP>:47475`) for Chrome & Safari |
 | **USB** | `usbmuxd` / `adb` | Low-latency wired Android (`adb forward`) and iPhone (`libusbmuxd-2.0`) transport |
 
 ---

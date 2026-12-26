@@ -37,7 +37,20 @@ int main() {
     assert(ihdr.seq == 42);
     assert(ihdr.opus_len == sizeof(fake_opus));
 
-    // 3. Invalid magic rejection
+    // 3. Browser MJPEG frame round-trip
+    const uint8_t fake_jpeg[] = {0xFF, 0xD8, 0xFF, 0xE0, 0x00, 0x10, 0xFF, 0xD9};
+    auto mjpeg_frame = encode_media_frame(
+        PacketType::VideoNal,
+        FLAG_CODEC_MJPEG | FLAG_KEYFRAME,
+        456789ULL,
+        fake_jpeg,
+        sizeof(fake_jpeg));
+    MediaFrameHeader mhdr{};
+    assert(decode_media_header(mjpeg_frame.data(), mjpeg_frame.size(), mhdr));
+    assert((mhdr.flags & 0x0F) == FLAG_CODEC_MJPEG);
+    assert(mhdr.payload_len == sizeof(fake_jpeg));
+
+    // 4. Invalid magic rejection
     uint8_t bad[32] = {0};
     assert(!decode_media_header(bad, sizeof(bad), hdr));
     assert(!decode_intercom_header(bad, sizeof(bad), ihdr));

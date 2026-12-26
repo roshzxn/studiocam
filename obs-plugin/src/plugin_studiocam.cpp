@@ -2,6 +2,7 @@
 #include <obs-frontend-api.h>
 #include <QMainWindow>
 #include "effects/studiocam_filter.hpp"
+#include "browser/browser_cam_server.hpp"
 #include "hub/camera_hub.hpp"
 #include "hub/tally_engine.hpp"
 #include "intercom/intercom_engine.hpp"
@@ -69,11 +70,15 @@ bool obs_module_load(void) {
     droidcam_obs_info.get_properties = source_properties;
     obs_register_source(&droidcam_obs_info);
 
-    // Start Hub + Isolated Intercom + Broadcast Tally Engine
+    // Start Hub + Browser Camera Server + Isolated Intercom + Broadcast Tally Engine
     studiocam::CameraHub::instance().load_config();
     studiocam::CameraHub::instance().start(47471);
+    studiocam::BrowserCamServer::instance().start(47474, 47475);
     studiocam::IntercomEngine::instance().start(47472);
     studiocam::IntercomEngine::instance().set_usb_relay(studiocam::relay_usb_intercom_to_sources);
+    studiocam::IntercomEngine::instance().set_browser_relay([](uint32_t target, const uint8_t* pkt, size_t len) {
+        studiocam::BrowserCamServer::instance().relay_intercom_to_browsers(target, pkt, len);
+    });
     studiocam::TallyEngine::instance().start([](const studiocam::TallySnapshot& snap) {
         studiocam::CameraHub::instance().push_tally_snapshot(snap);
     });
@@ -99,6 +104,7 @@ void obs_module_unload(void) {
     }
     studiocam::TallyEngine::instance().stop();
     studiocam::IntercomEngine::instance().stop();
+    studiocam::BrowserCamServer::instance().stop();
     studiocam::CameraHub::instance().stop();
     net_cleanup();
 }

@@ -31,6 +31,7 @@ public:
     void stop();
 
     void set_usb_relay(UsbIntercomRelayFn relay_fn);
+    void set_browser_relay(UsbIntercomRelayFn relay_fn);
     void set_input_device(const QAudioDevice& dev);
     void set_output_device(const QAudioDevice& dev);
 
@@ -90,6 +91,7 @@ private:
 
     std::mutex mu_;
     UsbIntercomRelayFn usb_relay_;
+    UsbIntercomRelayFn browser_relay_;
     QHostAddress last_director_addr_;
     uint16_t last_director_port_ = 0;
 };

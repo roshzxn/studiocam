@@ -360,6 +360,54 @@ static socket_t connect_source_socket(StudioCamSource* s) {
     return INVALID_SOCKET;
 }
 
+static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_bits, const uint8_t* data, size_t len) {
+    if (!s || !data || len == 0 || s->stop_flag.load() || !s->activated || s->video_paused.load()) return;
+
+    AVCodecID want_codec = AV_CODEC_ID_H264;
+    if (codec_bits == FLAG_CODEC_HEVC) want_codec = AV_CODEC_ID_HEVC;
+    else if (codec_bits == FLAG_CODEC_MJPEG) want_codec = AV_CODEC_ID_MJPEG;
+
+    std::lock_guard<std::mutex> dlk(s->dec_mu);
+    if (!s->video_dec || s->active_codec != want_codec) {
+        delete s->video_dec;
+        s->video_dec = new FFMpegDecoder();
+        s->active_codec = want_codec;
+        std::memset(&s->obs_frame, 0, sizeof(s->obs_frame));
+        if (s->video_dec->init(nullptr, want_codec, s->use_hw && want_codec != AV_CODEC_ID_MJPEG) < 0) {
+            blog(LOG_WARNING, "[StudioCam] Failed to init FFmpeg decoder for codec %d", static_cast<int>(want_codec));
+            delete s->video_dec;
+            s->video_dec = nullptr;
+            return;
+        }
+    }
+
+    DataPacket* dp = s->video_dec->pull_empty_packet(len);
+    if (dp) {
+        std::memcpy(dp->data, data, len);
+        dp->used = len;
+        dp->pts = os_gettime_ns();
+        s->video_dec->push_ready_packet(dp);
+    }
+}
+
+void push_browser_video_frame(
+    const std::string& device_id,
+    uint8_t codec_flags,
+    const uint8_t* payload,
+    size_t len,
+    uint64_t /*pts_us*/)
+{
+    if (device_id.empty() || !payload || len == 0) return;
+    const uint8_t codec_bits = codec_flags & 0x0F;
+    std::lock_guard<std::mutex> lk(g_sources_mu);
+    for (auto* src : g_sources) {
+        if (!src || src->stop_flag.load()) continue;
+        if (src->bound_device_id == device_id || src->device_id == device_id) {
+            enqueue_decoded_video_payload(src, codec_bits, payload, len);
+        }
+    }
+}
+
 static void decode_loop(StudioCamSource* s) {
     while (!s->stop_flag.load()) {
         DataPacket* pkt = nullptr;
@@ -397,6 +445,21 @@ static void rx_loop(StudioCamSource* s) {
         if (!s->activated || s->video_paused.load()) {
             os_sleep_ms(50);
             continue;
+        }
+
+        // Browser cameras push WebSocket video frames directly via push_browser_video_frame()
+        if (s->device_id.rfind("browser-", 0) == 0) {
+            os_sleep_ms(100);
+            continue;
+        }
+        {
+            CameraRecord rec;
+            const std::string& check_id = !s->bound_device_id.empty() ? s->bound_device_id : s->device_id;
+            if (!check_id.empty() && CameraHub::instance().find_camera_by_device(check_id, rec) &&
+                rec.transport == "browser_ws") {
+                os_sleep_ms(100);
+                continue;
+            }
         }
 
         socket_t sock = connect_source_socket(s);
@@ -443,35 +506,10 @@ static void rx_loop(StudioCamSource* s) {
 
             auto ptype = static_cast<PacketType>(hdr.type);
             if (ptype == PacketType::VideoNal && !payload.empty()) {
-                AVCodecID want_codec = AV_CODEC_ID_H264;
-                uint8_t codec_bits = hdr.flags & 0x0F;
-                if (codec_bits == FLAG_CODEC_HEVC) want_codec = AV_CODEC_ID_HEVC;
-                else if (codec_bits == FLAG_CODEC_MJPEG) want_codec = AV_CODEC_ID_MJPEG;
-
-                std::lock_guard<std::mutex> dlk(s->dec_mu);
-                if (!s->video_dec || s->active_codec != want_codec) {
-                    delete s->video_dec;
-                    s->video_dec = new FFMpegDecoder();
-                    s->active_codec = want_codec;
-                    std::memset(&s->obs_frame, 0, sizeof(s->obs_frame));
-                    if (s->video_dec->init(nullptr, want_codec, s->use_hw && want_codec != AV_CODEC_ID_MJPEG) < 0) {
-                        blog(LOG_WARNING, "[StudioCam] Failed to init FFmpeg decoder for codec %d", static_cast<int>(want_codec));
-                        delete s->video_dec;
-                        s->video_dec = nullptr;
-                        continue;
-                    }
-                }
-
-                DataPacket* dp = s->video_dec->pull_empty_packet(payload.size());
-                if (dp) {
-                    std::memcpy(dp->data, payload.data(), payload.size());
-                    dp->used = payload.size();
-                    dp->pts = os_gettime_ns();
-                    s->video_dec->push_ready_packet(dp);
-                    if (!logged_first_video) {
-                        logged_first_video = true;
-                        blog(LOG_INFO, "[StudioCam] Receiving video stream (%zu bytes)", payload.size());
-                    }
+                enqueue_decoded_video_payload(s, hdr.flags & 0x0F, payload.data(), payload.size());
+                if (!logged_first_video) {
+                    logged_first_video = true;
+                    blog(LOG_INFO, "[StudioCam] Receiving video stream (%zu bytes)", payload.size());
                 }
             } else if (ptype == PacketType::AudioCam && !payload.empty()) {
                 // Intentionally ignored: phone audio is not routed into OBS Audio Mixer
