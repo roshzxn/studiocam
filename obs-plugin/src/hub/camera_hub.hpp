@@ -164,7 +164,7 @@ private:
 
     uint32_t next_cam_id_ = 1;
     std::string director_pin_;
-    bool require_pin_ = false; // Instant zero-PIN auto-pairing on feat/browser-cam
+    bool require_pin_ = true;
 };
 
 } // namespace studiocam

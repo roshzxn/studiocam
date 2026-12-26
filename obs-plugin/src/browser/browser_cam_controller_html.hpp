@@ -231,7 +231,7 @@ inline const char* studiocam_browser_controller_html() {
       <div id="camsList" class="cams-list">
         <div class="empty-state">
           No cameras paired yet.<br/>
-          Open <strong>📷 Open Camera</strong> on any phone or browser tab — no PIN required.
+          Open <strong>📷 Open Camera</strong> on any phone or browser tab.
         </div>
       </div>
     </div>
@@ -247,9 +247,27 @@ inline const char* studiocam_browser_controller_html() {
     </div>
   </div>
 
+<div id="pinModal" style="display:none;position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.85);align-items:center;justify-content:center;">
+  <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:20px;max-width:320px;">
+    <strong>Pairing PIN</strong>
+    <p class="sub">Shown in the OBS StudioCam dock.</p>
+    <input id="pinInput" class="field" placeholder="Pairing PIN" autocomplete="off" onkeydown="if(event.key==='Enter')submitPin()" />
+    <button class="pill" style="margin-top:10px;" onclick="submitPin()">Connect</button>
+  </div>
+</div>
+
 <script>
 (() => {
   let ws = null;
+  // PIN arrives in the QR / dock link (#pin=...), then gets remembered on this device
+  const hashPin = new URLSearchParams(location.hash.slice(1)).get('pin');
+  if (hashPin) {
+    localStorage.setItem('sc_pin', hashPin);
+    history.replaceState(null, '', location.pathname);
+  }
+  let pairingPin = localStorage.getItem('sc_pin') || '';
+  let pinRejected = false;
+  let lastRxMs = 0;
   let roster = { scenes: [], cameras: [], programScene: '', previewScene: '', studioMode: false, streaming: false, recording: false };
   let selectedDeviceId = 'ALL';
   let tapDirectLive = false;
@@ -293,14 +311,14 @@ inline const char* studiocam_browser_controller_html() {
     const proto = (location.protocol === 'https:') ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws');
     ws.binaryType = 'arraybuffer';
+    pinRejected = false;
 
     ws.onopen = () => {
-      document.getElementById('wsBadge').className = 'pill pvw';
-      document.getElementById('wsBadge').textContent = '● OBS CONNECTED';
-      document.getElementById('connSub').textContent = location.host + ' • Zero-PIN Director Link';
+      lastRxMs = Date.now();
       ws.send(JSON.stringify({
         type: 'hello',
         role: 'director',
+        pin: pairingPin,
         deviceId: 'web-controller-' + (localStorage.getItem('sc_ctrl_id') || (() => {
           const id = Math.random().toString(36).slice(2, 8);
           localStorage.setItem('sc_ctrl_id', id);
@@ -312,9 +330,18 @@ inline const char* studiocam_browser_controller_html() {
     };
 
     ws.onmessage = (ev) => {
+      lastRxMs = Date.now();
       if (typeof ev.data === 'string') {
         const msg = JSON.parse(ev.data);
-        if (msg.type === 'ping') {
+        if (msg.type === 'hello_ack') {
+          document.getElementById('wsBadge').className = 'pill pvw';
+          document.getElementById('wsBadge').textContent = '● OBS CONNECTED';
+          document.getElementById('connSub').textContent = location.host + ' • Director Link';
+        } else if (msg.type === 'auth_error') {
+          pinRejected = true;
+          document.getElementById('pinInput').value = pairingPin;
+          document.getElementById('pinModal').style.display = 'flex';
+        } else if (msg.type === 'ping') {
           ws.send(JSON.stringify({ type: 'pong', ts: msg.ts || Date.now() }));
         } else if (msg.type === 'roster_sync') {
           roster = msg;
@@ -328,10 +355,22 @@ inline const char* studiocam_browser_controller_html() {
     ws.onclose = () => {
       document.getElementById('wsBadge').className = 'pill warn';
       document.getElementById('wsBadge').textContent = '⚠ RECONNECTING';
-      setTimeout(() => { if (!ws || ws.readyState > 1) connectWs(); }, 1500);
+      setTimeout(() => { if (!pinRejected && (!ws || ws.readyState > 1)) connectWs(); }, 1500);
     };
   }
   connectWs();
+
+  window.submitPin = () => {
+    pairingPin = document.getElementById('pinInput').value.trim();
+    localStorage.setItem('sc_pin', pairingPin);
+    document.getElementById('pinModal').style.display = 'none';
+    connectWs();
+  };
+
+  // OBS pings every 2s, so silence means the link is dead even if the socket looks open
+  setInterval(() => {
+    if (ws && ws.readyState === 1 && Date.now() - lastRxMs > 6500) ws.close();
+  }, 1000);
 
   function sendJson(obj) {
     if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj));
@@ -363,7 +402,7 @@ inline const char* studiocam_browser_controller_html() {
     sub.style.color = isWarn ? '#facc15' : '#6ee7b7';
     clearTimeout(sub._t);
     sub._t = setTimeout(() => {
-      sub.textContent = location.host + ' • Zero-PIN Director Link';
+      sub.textContent = location.host + ' • Director Link';
       sub.style.color = '';
     }, 2400);
   }
@@ -492,7 +531,7 @@ inline const char* studiocam_browser_controller_html() {
     const cams = roster.cameras || [];
     document.getElementById('camCountLbl').textContent = cams.length + (cams.length === 1 ? ' camera' : ' cameras');
     if (!cams.length) {
-      list.innerHTML = '<div class="empty-state">No cameras connected yet.<br/>Open <strong>📷 Open Camera</strong> on your phone or Chrome/Safari tab — zero PIN needed.</div>';
+      list.innerHTML = '<div class="empty-state">No cameras connected yet.<br/>Open <strong>📷 Open Camera</strong> on your phone or Chrome/Safari tab.</div>';
       return;
     }
     list.innerHTML = '';

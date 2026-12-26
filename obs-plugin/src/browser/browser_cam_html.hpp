@@ -279,8 +279,9 @@ inline const char* studiocam_browser_html() {
 <div id="pairModal" class="hidden">
   <div class="card">
     <h2>StudioCam 60 FPS Browser Camera</h2>
-    <p>No PIN required. Tap below if your browser needs permission to start the camera feed.</p>
+    <p>Enter the Pairing PIN shown in the OBS StudioCam dock. Scanning the QR code fills it in for you.</p>
     <input id="camNameInput" class="field" placeholder="Camera Name (e.g. Chrome Cam)" />
+    <input id="pinInput" class="field" placeholder="Pairing PIN" autocomplete="off" />
     <div id="pairErr" class="err"></div>
     <button class="primary-btn" onclick="startFromModal()">▶ Start 60 FPS Camera</button>
   </div>
@@ -333,7 +334,14 @@ inline const char* studiocam_browser_html() {
   const isSafari = /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
   const isIosSafari = /iPhone|iPad|iPod/.test(navigator.userAgent) && isSafari;
   let camName = localStorage.getItem('sc_cam_name') || (isSafari ? 'Safari Cam' : 'Chrome Cam');
-  let pairingPin = '';
+  // PIN arrives in the QR / dock link (#pin=...), then gets remembered on this device
+  const hashPin = new URLSearchParams(location.hash.slice(1)).get('pin');
+  if (hashPin) {
+    localStorage.setItem('sc_pin', hashPin);
+    history.replaceState(null, '', location.pathname);
+  }
+  let pairingPin = localStorage.getItem('sc_pin') || '';
+  let pinRejected = false;
 
   let selectedVideoDeviceId = '';
   let rearDevices = []; // sorted cameras when multiple rear lenses are exposed
@@ -377,6 +385,7 @@ inline const char* studiocam_browser_html() {
   let forceKeyframeNext = true;
 
   document.getElementById('camNameInput').value = camName;
+  document.getElementById('pinInput').value = pairingPin;
   document.getElementById('proNameInput').value = camName;
   document.getElementById('btn30').classList.toggle('on', targetFps === 30);
   document.getElementById('btn60').classList.toggle('on', targetFps === 60);
@@ -435,6 +444,8 @@ inline const char* studiocam_browser_html() {
     camName = document.getElementById('camNameInput').value.trim() || camName;
     localStorage.setItem('sc_cam_name', camName);
     document.getElementById('proNameInput').value = camName;
+    pairingPin = document.getElementById('pinInput').value.trim();
+    localStorage.setItem('sc_pin', pairingPin);
     await bootCameraAndLink(true);
   };
 
@@ -611,6 +622,7 @@ inline const char* studiocam_browser_html() {
 
   function connectWs() {
     if (ws) { try { ws.close(); } catch (_) {} ws = null; }
+    pinRejected = false;
     const proto = (location.protocol === 'https:') ? 'wss:' : 'ws:';
     ws = new WebSocket(proto + '//' + location.host + '/ws');
     ws.binaryType = 'arraybuffer';
@@ -646,7 +658,7 @@ inline const char* studiocam_browser_html() {
 
     ws.onclose = () => {
       if (everConnected) markConnectionLost();
-      setTimeout(() => { if (!ws || ws.readyState > 1) connectWs(); }, 2000);
+      setTimeout(() => { if (!pinRejected && (!ws || ws.readyState > 1)) connectWs(); }, 2000);
     };
   }
 
@@ -667,6 +679,7 @@ inline const char* studiocam_browser_html() {
         document.getElementById('pairErr').textContent = '';
         break;
       case 'auth_error':
+        pinRejected = true; // wait for a new PIN instead of retrying the wrong one
         document.getElementById('pairErr').textContent = msg.reason || 'Invalid PIN';
         openPairModal();
         break;

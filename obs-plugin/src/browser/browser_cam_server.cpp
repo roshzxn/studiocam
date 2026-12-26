@@ -18,6 +18,7 @@
 #include <QNetworkInterface>
 #include <QProcess>
 #include <QSslSocket>
+#include <QUrl>
 #include <obs.h>
 #include <obs-module.h>
 #include <util/bmem.h>
@@ -291,14 +292,24 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
     }
 
     const QString req_line = lines.first();
-    QString ws_key;
+    QString ws_key, host, origin;
     for (const QString& line : lines) {
         if (line.startsWith("Sec-WebSocket-Key:", Qt::CaseInsensitive)) {
             ws_key = line.mid(18).trimmed();
+        } else if (line.startsWith("Host:", Qt::CaseInsensitive)) {
+            host = line.mid(5).trimmed();
+        } else if (line.startsWith("Origin:", Qt::CaseInsensitive)) {
+            origin = line.mid(7).trimmed();
         }
     }
 
     if (req_line.startsWith("GET /ws ") && !ws_key.isEmpty()) {
+        // Only our own pages may connect, not some other website open in the same browser
+        if (!origin.isEmpty() && QUrl(origin).authority().compare(host, Qt::CaseInsensitive) != 0) {
+            s.sock->write("HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+            close_conn = true;
+            return;
+        }
         const QByteArray accept = QCryptographicHash::hash(
             (ws_key + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").toUtf8(),
             QCryptographicHash::Sha1).toBase64();
