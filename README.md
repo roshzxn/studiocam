@@ -99,12 +99,10 @@ studiocam/
   ```
 
 ```bash
-cd obs-plugin
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-./install.sh
+./obs-plugin/install.sh   # builds and installs
 ```
+
+To update later: `git pull && ./obs-plugin/install.sh`, then restart OBS. Your settings and PIN are kept.
 
 Launch OBS Studio, open **Docks → StudioCam Pro Console**, copy the 6-digit **Pairing PIN**, pick your custom Director mic & headset in the Dock, and bind a push-to-talk key in **Settings → Hotkeys → StudioCam Push-to-Talk**.
 
