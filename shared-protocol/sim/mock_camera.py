@@ -18,6 +18,7 @@ PROTO_MAGIC = b"SC"
 PKT_VIDEO_NAL = 1
 PKT_INTERCOM_OPUS = 3
 PKT_META_FACE = 4
+PKT_DEVICE_ID = 7
 FLAG_CODEC_H264 = 0x01
 FLAG_KEYFRAME = 0x10
 
@@ -86,7 +87,7 @@ def start_control_client(host: str, port: int, name: str, device_id: str, headse
             time.sleep(2.0)
 
 
-def stream_h264_server(listen_port: int, fps: int, width: int, height: int):
+def stream_h264_server(listen_port: int, fps: int, width: int, height: int, device_id: str):
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
     srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
     srv.bind(("0.0.0.0", listen_port))
@@ -96,6 +97,7 @@ def stream_h264_server(listen_port: int, fps: int, width: int, height: int):
     while True:
         conn, addr = srv.accept()
         print(f"[media] OBS source connected from {addr}")
+        conn.sendall(pack_media(PKT_DEVICE_ID, 0, 0, device_id.encode("utf-8")))
         cmd = [
             "ffmpeg",
             "-hide_banner",
@@ -162,7 +164,7 @@ def main():
         daemon=True,
     )
     t.start()
-    stream_h264_server(args.media_port, args.fps, args.width, args.height)
+    stream_h264_server(args.media_port, args.fps, args.width, args.height, args.id)
 
 
 if __name__ == "__main__":

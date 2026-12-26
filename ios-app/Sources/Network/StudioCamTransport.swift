@@ -170,6 +170,11 @@ final class StudioCamTransport: ObservableObject {
                 self?.mediaConn?.cancel()
                 self?.mediaConn = conn
                 conn.stateUpdateHandler = { state in
+                    if state == .ready, let self = self {
+                        // Say who we are, so OBS can link this stream (USB included) to our tally
+                        let hello = Self.packMediaFrameBytes(type: 7, flags: 0, ptsUs: 0, payload: Data(self.deviceId.utf8))
+                        conn.send(content: hello, completion: .contentProcessed { _ in })
+                    }
                     DispatchQueue.main.async {
                         self?.isMediaConnected = (state == .ready)
                         if state == .ready {

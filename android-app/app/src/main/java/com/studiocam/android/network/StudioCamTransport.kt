@@ -26,6 +26,7 @@ object ProtoFraming {
     const val PKT_INTERCOM_OPUS: Byte = 3
     const val PKT_META_FACE: Byte = 4
     const val PKT_KEEPALIVE: Byte = 6
+    const val PKT_DEVICE_ID: Byte = 7
     const val FLAG_H264: Byte = 0x01
     const val FLAG_HEVC: Byte = 0x02
     const val FLAG_KEYFRAME: Byte = 0x10
@@ -201,6 +202,17 @@ class StudioCamTransport(
                 sock.tcpNoDelay = true
                 sock.keepAlive = true
                 sock.sendBufferSize = 512 * 1024
+                // Say who we are first, so OBS can link this stream (USB included) to our tally
+                try {
+                    sock.getOutputStream().write(
+                        ProtoFraming.packMediaFrame(
+                            ProtoFraming.PKT_DEVICE_ID, 0, System.nanoTime() / 1000L, deviceId.toByteArray(Charsets.UTF_8)
+                        )
+                    )
+                } catch (_: Exception) {
+                    try { sock.close() } catch (_: Exception) {}
+                    continue
+                }
                 synchronized(sockLock) {
                     val prev = mediaSock
                     mediaSock = sock
