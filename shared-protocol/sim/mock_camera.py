@@ -27,7 +27,7 @@ def pack_media(pkt_type: int, flags: int, ts_us: int, payload: bytes) -> bytes:
     return header + payload
 
 
-def start_control_client(host: str, port: int, name: str, device_id: str, headset: bool):
+def start_control_client(host: str, port: int, name: str, device_id: str, headset: bool, pin: str):
     while True:
         try:
             s = socket.create_connection((host, port), timeout=5.0)
@@ -35,11 +35,12 @@ def start_control_client(host: str, port: int, name: str, device_id: str, headse
             hello = {
                 "type": "hello",
                 "role": "camera",
+                "pin": pin,
                 "deviceId": device_id,
                 "name": name,
                 "os": "ios",
                 "transport": "wifi",
-                "lenses": ["ultra_wide", "wide", "telephoto", "front"],
+                "lenses": ["ultra_wide", "wide", "telephoto"],
                 "codecs": ["h264", "hevc"],
                 "batteryPct": 94,
                 "thermal": "nominal",
@@ -60,7 +61,11 @@ def start_control_client(host: str, port: int, name: str, device_id: str, headse
                         continue
                     msg = json.loads(line.decode("utf-8"))
                     mtype = msg.get("type")
-                    if mtype == "tally_state":
+                    if mtype == "ping":
+                        s.sendall((json.dumps({"type": "pong", "ts": msg.get("ts", 0)}) + "\n").encode("utf-8"))
+                    elif mtype == "auth_error":
+                        print(f"[AUTH_ERROR:{name}] {msg.get('reason')} (pass --pin <OBS_DOCK_PIN>)")
+                    elif mtype == "tally_state":
                         print(
                             f"[TALLY:{name}] state={msg.get('state').upper()} "
                             f"program={msg.get('programScene')} preview={msg.get('previewScene')}"
@@ -142,6 +147,7 @@ def main():
     p.add_argument("--name", default="iPhone Cam 1")
     p.add_argument("--id", default="mock-iphone-01")
     p.add_argument("--hub-host", default="127.0.0.1")
+    p.add_argument("--pin", default="", help="6-digit Pairing PIN shown in OBS StudioCam Dock")
     p.add_argument("--control-port", type=int, default=47471)
     p.add_argument("--media-port", type=int, default=47470)
     p.add_argument("--fps", type=int, default=30)
@@ -152,7 +158,7 @@ def main():
 
     t = threading.Thread(
         target=start_control_client,
-        args=(args.hub_host, args.control_port, args.name, args.id, not args.no_headset),
+        args=(args.hub_host, args.control_port, args.name, args.id, not args.no_headset, args.pin),
         daemon=True,
     )
     t.start()
