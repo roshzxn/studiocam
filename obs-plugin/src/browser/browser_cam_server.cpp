@@ -1,5 +1,6 @@
 #include "browser_cam_server.hpp"
 #include "browser_cam_html.hpp"
+#include "browser_cam_controller_html.hpp"
 #include "../hub/camera_hub.hpp"
 #include "../intercom/intercom_engine.hpp"
 #include "../source/studiocam_source.hpp"
@@ -200,9 +201,17 @@ void BrowserCamServer::stop() {
     tls_ready_ = false;
 }
 
+static void tune_realtime_socket(QTcpSocket* sock) {
+    if (!sock) return;
+    sock->setSocketOption(QAbstractSocket::LowDelayOption, 1);
+    sock->setSocketOption(QAbstractSocket::ReceiveBufferSizeSocketOption, 1 << 20);
+    sock->setSocketOption(QAbstractSocket::SendBufferSizeSocketOption, 512 << 10);
+}
+
 void BrowserCamServer::onNewHttpConnection() {
     while (http_srv_ && http_srv_->hasPendingConnections()) {
         QTcpSocket* sock = http_srv_->nextPendingConnection();
+        tune_realtime_socket(sock);
         connect(sock, &QTcpSocket::readyRead, this, &BrowserCamServer::onSocketReadyRead);
         connect(sock, &QTcpSocket::disconnected, this, &BrowserCamServer::onSocketDisconnected);
         Session s;
@@ -215,6 +224,7 @@ void BrowserCamServer::onNewHttpConnection() {
 void BrowserCamServer::onNewHttpsConnection() {
     while (https_srv_ && https_srv_->hasPendingConnections()) {
         QTcpSocket* sock = https_srv_->nextPendingConnection();
+        tune_realtime_socket(sock);
         connect(sock, &QTcpSocket::readyRead, this, &BrowserCamServer::onSocketReadyRead);
         connect(sock, &QTcpSocket::disconnected, this, &BrowserCamServer::onSocketDisconnected);
         Session s;
@@ -375,6 +385,17 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
         return;
     }
 
+    if (req_line.startsWith("GET /controller ") || req_line.startsWith("GET /controller?") || req_line.startsWith("GET /ctrl ")) {
+        const QByteArray html = QByteArray(studiocam_browser_controller_html());
+        const QByteArray resp =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: " +
+            QByteArray::number(html.size()) + "\r\nConnection: close\r\n\r\n" + html;
+        s.sock->write(resp);
+        s.sock->flush();
+        close_conn = true;
+        return;
+    }
+
     const QByteArray html = QByteArray(studiocam_browser_html());
     const QByteArray resp =
         "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: " +
@@ -386,43 +407,67 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
 
 void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
     QTcpSocket* raw_sock = s.sock;
+    qsizetype rx_pos = 0;
+    auto compact_buf = [&]() {
+        auto it = sessions_.find(raw_sock);
+        if (it == sessions_.end() || rx_pos <= 0) return;
+        if (rx_pos >= it->second.rx_buf.size()) {
+            it->second.rx_buf.clear();
+        } else {
+            it->second.rx_buf.remove(0, rx_pos);
+        }
+        rx_pos = 0;
+    };
+
     while (sessions_.count(raw_sock)) {
         Session& cur = sessions_[raw_sock];
-        if (cur.rx_buf.size() < 2) break;
+        const qsizetype avail = cur.rx_buf.size() - rx_pos;
+        if (avail < 2) break;
 
-        const uint8_t* d = reinterpret_cast<const uint8_t*>(cur.rx_buf.constData());
+        const uint8_t* d = reinterpret_cast<const uint8_t*>(cur.rx_buf.constData()) + rx_pos;
         const bool fin = (d[0] & 0x80) != 0;
         const uint8_t opcode = d[0] & 0x0F;
         const bool masked = (d[1] & 0x80) != 0;
         uint64_t plen = d[1] & 0x7F;
         qsizetype offset = 2;
         if (plen == 126) {
-            if (cur.rx_buf.size() < 4) break;
+            if (avail < 4) break;
             plen = (static_cast<uint64_t>(d[2]) << 8) | d[3];
             offset = 4;
         } else if (plen == 127) {
-            if (cur.rx_buf.size() < 10) break;
+            if (avail < 10) break;
             plen = 0;
             for (int i = 0; i < 8; ++i) plen = (plen << 8) | d[2 + i];
             offset = 10;
         }
         const qsizetype mask_len = masked ? 4 : 0;
-        if (cur.rx_buf.size() < offset + mask_len + static_cast<qsizetype>(plen)) break;
+        const qsizetype frame_len = offset + mask_len + static_cast<qsizetype>(plen);
+        if (avail < frame_len) break;
 
         QByteArray payload;
         payload.resize(static_cast<qsizetype>(plen));
         if (masked) {
             const uint8_t* mask = d + offset;
             const uint8_t* src = d + offset + 4;
-            for (qsizetype i = 0; i < static_cast<qsizetype>(plen); ++i) {
-                payload[i] = static_cast<char>(src[i] ^ mask[i % 4]);
+            uint8_t* dst = reinterpret_cast<uint8_t*>(payload.data());
+            const qsizetype n = static_cast<qsizetype>(plen);
+            uint32_t mask32 = 0;
+            std::memcpy(&mask32, mask, 4);
+            qsizetype i = 0;
+            for (; i + 4 <= n; i += 4) {
+                uint32_t chunk = 0;
+                std::memcpy(&chunk, src + i, 4);
+                chunk ^= mask32;
+                std::memcpy(dst + i, &chunk, 4);
             }
-        } else {
-            payload = cur.rx_buf.mid(offset, static_cast<qsizetype>(plen));
+            for (; i < n; ++i) dst[i] = src[i] ^ mask[i & 3];
+        } else if (plen > 0) {
+            std::memcpy(payload.data(), d + offset, static_cast<size_t>(plen));
         }
-        cur.rx_buf.remove(0, offset + mask_len + static_cast<qsizetype>(plen));
+        rx_pos += frame_len;
 
         if (opcode == 0x8) {
+            compact_buf();
             close_conn = true;
             return;
         }
@@ -436,17 +481,18 @@ void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
 
         if (opcode != 0x0) {
             cur.frag_opcode = opcode;
-            cur.frag_buf = payload;
+            cur.frag_buf = std::move(payload);
         } else {
             cur.frag_buf.append(payload);
         }
         if (!fin) continue;
 
         const uint8_t full_op = cur.frag_opcode;
-        const QByteArray full_payload = cur.frag_buf;
+        const QByteArray full_payload = std::move(cur.frag_buf);
         cur.frag_buf.clear();
 
         if (full_op == 0x1) {
+            compact_buf(); // Ensure buffer is consistent before re-entrant JSON handler
             QJsonDocument doc = QJsonDocument::fromJson(full_payload);
             if (doc.isObject()) {
                 CameraHub::instance().process_virtual_json(cur.hub_conn_id, doc.object());
@@ -461,12 +507,28 @@ void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
             if (ptype == PacketType::VideoNal && hdr.payload_len > 0) {
                 push_browser_video_frame(cur.device_id, hdr.flags, body, hdr.payload_len, hdr.timestamp_us);
             } else if (ptype == PacketType::IntercomOpus && hdr.payload_len > 0) {
-                IntercomEngine::instance().handle_incoming_packet(
-                    body, hdr.payload_len,
-                    QHostAddress(QString::fromStdString(cur.peer_ip)), DEFAULT_INTERCOM_PORT);
+                if (cur.cam_id == 0 && hdr.payload_len > 18 && body[0] == 'S' && body[1] == 'I' && (body[3] & 0x08) != 0) {
+                    const uint32_t target_id =
+                        (static_cast<uint32_t>(body[8]) << 24) |
+                        (static_cast<uint32_t>(body[9]) << 16) |
+                        (static_cast<uint32_t>(body[10]) << 8) |
+                        static_cast<uint32_t>(body[11]);
+                    const QByteArray fwd(reinterpret_cast<const char*>(full_payload.constData()), full_payload.size());
+                    for (auto& kv : sessions_) {
+                        const Session& dst = kv.second;
+                        if (!dst.is_websocket || !dst.authenticated || dst.cam_id == 0) continue;
+                        if (target_id != 0 && dst.cam_id != target_id) continue;
+                        send_ws_frame(dst.sock, 0x2, fwd);
+                    }
+                } else {
+                    IntercomEngine::instance().handle_incoming_packet(
+                        body, hdr.payload_len,
+                        QHostAddress(QString::fromStdString(cur.peer_ip)), DEFAULT_INTERCOM_PORT);
+                }
             }
         }
     }
+    compact_buf();
 }
 
 void BrowserCamServer::relay_intercom_to_browsers(uint32_t target_cam_id, const uint8_t* framed_si_pkt, size_t len) {

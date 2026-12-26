@@ -163,86 +163,9 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
 
     // --- Section A: Connected Cameras & Security Pairing PIN ---
     QVBoxLayout* cam_sec_layout = nullptr;
-    auto* cam_sec = makeSectionCard("CONNECTED CAMERAS & PAIRING SECURITY (:47471 / :47473 + USB)", body, cam_sec_layout);
+    auto* cam_sec = makeSectionCard("CONNECTED CAMERAS & BROWSER HUB (:47474 / :47475 • NO PIN)", body, cam_sec_layout);
 
-    auto* pin_row = new QHBoxLayout();
-    pin_row->setSpacing(5);
-    auto* pin_lbl = new QLabel("Pairing PIN:", cam_sec);
-    pin_lbl->setStyleSheet("color: #94A3B8; font-size: 11px; font-weight: 700; background: transparent;");
-    pin_edit_ = new QLineEdit(QString::fromStdString(CameraHub::instance().director_pin()), cam_sec);
-    pin_edit_->setMaxLength(12);
-    pin_edit_->setPlaceholderText("6-digit PIN");
-    pin_edit_->setStyleSheet("background: #070A0F; border: 1px solid #334155; border-radius: 5px; padding: 3px 7px; color: #FACC15; font-family: monospace; font-weight: 800;");
-
-    auto* pin_set_btn = new QPushButton("Set PIN", cam_sec);
-    pin_set_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
-    connect(pin_set_btn, &QPushButton::clicked, this, [this]() {
-        QString next = pin_edit_->text().trimmed();
-        if (next.length() < 4) {
-            showAlert(AlertSeverity::Warning, "Pairing PIN must be at least 4 characters.");
-            return;
-        }
-        CameraHub::instance().set_director_pin(next.toStdString());
-        showAlert(AlertSeverity::Success, QString("Updated StudioCam Pairing PIN to %1").arg(next));
-    });
-    auto* pin_copy_btn = new QPushButton("Copy", cam_sec);
-    pin_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
-    connect(pin_copy_btn, &QPushButton::clicked, this, [this]() {
-        if (QClipboard* cb = QGuiApplication::clipboard()) {
-            cb->setText(pin_edit_->text());
-        }
-        showAlert(AlertSeverity::Info, QString("Copied Pairing PIN (%1) to clipboard").arg(pin_edit_->text()));
-    });
-    auto* pin_regen_btn = new QPushButton("↻", cam_sec);
-    pin_regen_btn->setFixedWidth(26);
-    pin_regen_btn->setToolTip("Generate new random 6-digit Pairing PIN");
-    connect(pin_regen_btn, &QPushButton::clicked, this, [this]() {
-        QString next = QString::fromStdString(CameraHub::instance().regenerate_director_pin());
-        pin_edit_->setText(next);
-        showAlert(AlertSeverity::Warning, QString("Generated new Pairing PIN: %1 (update phones to reconnect)").arg(next));
-    });
-
-    pin_row->addWidget(pin_lbl);
-    pin_row->addWidget(pin_edit_, 1);
-    pin_row->addWidget(pin_set_btn);
-    pin_row->addWidget(pin_copy_btn);
-    pin_row->addWidget(pin_regen_btn);
-    cam_sec_layout->addLayout(pin_row);
-
-    auto* web_row = new QHBoxLayout();
-    web_row->setSpacing(5);
-    const QString lan_ip = detectPrimaryLanIp();
-    const QString web_url = BrowserCamServer::instance().has_tls()
-        ? QString("https://%1:%2").arg(lan_ip).arg(BrowserCamServer::instance().https_port())
-        : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
-    browser_url_lbl_ = new QLabel(QString("🌐 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
-    browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
-    browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-
-    auto* web_copy_btn = new QPushButton("Copy URL", cam_sec);
-    web_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
-    connect(web_copy_btn, &QPushButton::clicked, this, [this]() {
-        const QString lan = detectPrimaryLanIp();
-        const QString u = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
-            : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
-        if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u);
-        showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
-    });
-    auto* web_open_btn = new QPushButton("Open", cam_sec);
-    web_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
-    connect(web_open_btn, &QPushButton::clicked, this, []() {
-        QDesktopServices::openUrl(QUrl(QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port())));
-    });
-    auto* web_qr_btn = new QPushButton("📱 QR", cam_sec);
-    web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
-    web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
-    connect(web_qr_btn, &QPushButton::clicked, this, [this]() {
-        const QString lan = detectPrimaryLanIp();
-        const QString pin = QString::fromStdString(CameraHub::instance().director_pin());
-        const QString url = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2/#pin=%3").arg(lan).arg(BrowserCamServer::instance().https_port()).arg(pin)
-            : QString("http://%1:%2/#pin=%3").arg(lan).arg(BrowserCamServer::instance().http_port()).arg(pin);
+    auto showQrPopup = [this](const QString& title, const QString& url, const QString& lan) {
         const QrMatrix qr = encode_qr_l(url.toStdString());
         if (qr.size <= 0) {
             showAlert(AlertSeverity::Warning, "Could not encode QR for URL: " + url);
@@ -250,7 +173,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         }
         auto* dlg = new QDialog(this);
         dlg->setAttribute(Qt::WA_DeleteOnClose);
-        dlg->setWindowTitle("Scan to Open Browser Camera");
+        dlg->setWindowTitle(title);
         dlg->setStyleSheet("background: #0B101B; color: #F8FAFC;");
         auto* v = new QVBoxLayout(dlg);
         v->setContentsMargins(16, 16, 16, 16);
@@ -280,12 +203,83 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         v->addWidget(img_lbl);
         v->addWidget(url_lbl);
         dlg->show();
+    };
+
+    auto* web_row = new QHBoxLayout();
+    web_row->setSpacing(5);
+    const QString lan_ip = detectPrimaryLanIp();
+    const QString web_url = BrowserCamServer::instance().has_tls()
+        ? QString("https://%1:%2").arg(lan_ip).arg(BrowserCamServer::instance().https_port())
+        : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+    browser_url_lbl_ = new QLabel(QString("📷 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
+    browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
+    browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    auto* web_copy_btn = new QPushButton("Copy", cam_sec);
+    web_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(web_copy_btn, &QPushButton::clicked, this, [this]() {
+        const QString lan = detectPrimaryLanIp();
+        const QString u = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
+            : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+        if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u);
+        showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
+    });
+    auto* web_open_btn = new QPushButton("Open Cam", cam_sec);
+    web_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(web_open_btn, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port())));
+    });
+    auto* web_qr_btn = new QPushButton("📱 QR", cam_sec);
+    web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
+    web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
+    connect(web_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
+        const QString lan = detectPrimaryLanIp();
+        const QString url = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
+            : QString("http://%1:%2").arg(lan).arg(BrowserCamServer::instance().http_port());
+        showQrPopup("Scan to Open Browser Camera (Zero-PIN)", url, lan);
     });
     web_row->addWidget(browser_url_lbl_, 1);
     web_row->addWidget(web_copy_btn);
     web_row->addWidget(web_open_btn);
     web_row->addWidget(web_qr_btn);
     cam_sec_layout->addLayout(web_row);
+
+    auto* ctrl_row = new QHBoxLayout();
+    ctrl_row->setSpacing(5);
+    auto* ctrl_lbl = new QLabel(QString("🎛 Controller: http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()), cam_sec);
+    ctrl_lbl->setStyleSheet("color: #A7F3D0; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
+    ctrl_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto* ctrl_copy_btn = new QPushButton("Copy", cam_sec);
+    ctrl_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(ctrl_copy_btn, &QPushButton::clicked, this, [this]() {
+        const QString lan = detectPrimaryLanIp();
+        const QString u = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2/controller").arg(lan).arg(BrowserCamServer::instance().https_port())
+            : QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port());
+        if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u);
+        showAlert(AlertSeverity::Info, QString("Copied Browser Controller URL: %1").arg(u));
+    });
+    auto* ctrl_open_btn = new QPushButton("Open Ctrl", cam_sec);
+    ctrl_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #065F46; border-color: #10B981;");
+    connect(ctrl_open_btn, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port())));
+    });
+    auto* ctrl_qr_btn = new QPushButton("📱 QR", cam_sec);
+    ctrl_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(ctrl_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
+        const QString lan = detectPrimaryLanIp();
+        const QString url = BrowserCamServer::instance().has_tls()
+            ? QString("https://%1:%2/controller").arg(lan).arg(BrowserCamServer::instance().https_port())
+            : QString("http://%1:%2/controller").arg(lan).arg(BrowserCamServer::instance().http_port());
+        showQrPopup("Scan to Open Browser Controller", url, lan);
+    });
+    ctrl_row->addWidget(ctrl_lbl, 1);
+    ctrl_row->addWidget(ctrl_copy_btn);
+    ctrl_row->addWidget(ctrl_open_btn);
+    ctrl_row->addWidget(ctrl_qr_btn);
+    cam_sec_layout->addLayout(ctrl_row);
 
     cards_layout_ = new QVBoxLayout();
     cards_layout_->setSpacing(6);

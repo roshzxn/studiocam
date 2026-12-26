@@ -627,7 +627,7 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj, std::
 
     if (type == "hello") {
         const std::string pin = obj.value("pin").toString().toStdString();
-        if (pin.empty() || pin != director_pin_) {
+        if (require_pin_ && (pin.empty() || pin != director_pin_)) {
             c.authenticated = false;
             c.role = "untrusted";
             QJsonObject err;
@@ -930,6 +930,47 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
         if (!obs_frontend_streaming_active()) obs_frontend_streaming_start();
     } else if (action == "stop_streaming") {
         if (obs_frontend_streaming_active()) obs_frontend_streaming_stop();
+    } else if (action == "toggle_studio_mode") {
+        obs_frontend_set_preview_program_mode(!obs_frontend_preview_program_mode_active());
+    } else if (action == "add_camera_to_scene") {
+        const std::string dev_id = obj.value("deviceId").toString().toStdString();
+        CameraRecord rec;
+        if (!dev_id.empty() && find_camera_by_device(dev_id, rec)) {
+            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            obs_scene_t* scene = scene_src ? obs_scene_from_source(scene_src) : nullptr;
+            if (scene) {
+                std::string desired = !rec.source_name.empty()
+                    ? rec.source_name
+                    : ("StudioCam #" + std::to_string(rec.cam_id) + " " + rec.name);
+                obs_source_t* existing = obs_get_source_by_name(desired.c_str());
+                if (existing && std::string(obs_source_get_id(existing)) != "studiocam_obs") {
+                    obs_source_release(existing);
+                    existing = nullptr;
+                    desired += " (" + dev_id.substr(0, 4) + ")";
+                }
+                obs_data_t* settings = obs_data_create();
+                obs_data_set_string(settings, "device_id", dev_id.c_str());
+                if (!rec.peer_ip.empty()) obs_data_set_string(settings, "wifi_ip", rec.peer_ip.c_str());
+                obs_data_set_int(settings, "media_port", 47470);
+                obs_data_set_bool(settings, "use_hw", true);
+                obs_data_set_bool(settings, "activated", true);
+                obs_source_t* cam_src = existing
+                    ? existing
+                    : obs_source_create("studiocam_obs", desired.c_str(), settings, nullptr);
+                if (existing) obs_source_update(cam_src, settings);
+                obs_data_release(settings);
+                if (cam_src) {
+                    const char* actual_name = obs_source_get_name(cam_src);
+                    if (!obs_scene_find_source(scene, actual_name)) obs_scene_add(scene, cam_src);
+                    obs_source_set_enabled(cam_src, true);
+                    if (actual_name && actual_name[0]) bind_device_to_source(dev_id, actual_name);
+                    obs_source_release(cam_src);
+                }
+            }
+            if (scene_src) obs_source_release(scene_src);
+            broadcast_roster();
+            emit rosterUpdated();
+        }
     }
 }
 

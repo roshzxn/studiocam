@@ -120,15 +120,26 @@ inline QrMatrix encode_qr_l(const std::string& text) {
     }
 
     const int n = spec->sz;
+    const size_t n_sz = static_cast<size_t>(n);
+    const size_t mod_count = n_sz * n_sz;
     QrMatrix qr;
     qr.size = n;
-    qr.modules.assign(static_cast<size_t>(n * n), 0);
-    std::vector<uint8_t> is_func(static_cast<size_t>(n * n), 0);
+    qr.modules.assign(mod_count, 0);
+    std::vector<uint8_t> is_func(mod_count, 0);
+
+    auto set_qr = [&](int x, int y, uint8_t val) {
+        if (x < 0 || y < 0 || x >= n || y >= n) return;
+        const size_t idx = static_cast<size_t>(y) * n_sz + static_cast<size_t>(x);
+        if (idx < mod_count) qr.modules[idx] = val;
+    };
 
     auto set_func = [&](int x, int y, bool dark) {
         if (x < 0 || y < 0 || x >= n || y >= n) return;
-        qr.modules[static_cast<size_t>(y * n + x)] = dark ? 1 : 0;
-        is_func[static_cast<size_t>(y * n + x)] = 1;
+        const size_t idx = static_cast<size_t>(y) * n_sz + static_cast<size_t>(x);
+        if (idx < mod_count) {
+            qr.modules[idx] = dark ? 1 : 0;
+            is_func[idx] = 1;
+        }
     };
 
     auto draw_finder = [&](int cx, int cy) {
@@ -207,15 +218,15 @@ inline QrMatrix encode_qr_l(const std::string& text) {
         for (int i = 0; i < 10; ++i) rem = (rem << 1) ^ (((rem >> 9) & 1) * 0x537U);
         uint32_t bits_fmt = ((data << 10) | rem) ^ 0x5412U;
         // Top-left format strip: bit 14..9 at (0..5,8), bit 8 at (7,8), bit 7 at (8,8), bit 6 at (8,7), bit 5..0 at (8,5..0)
-        for (int i = 0; i <= 5; ++i) qr.modules[static_cast<size_t>(8 * n + i)] = (bits_fmt >> (14 - i)) & 1U;
-        qr.modules[static_cast<size_t>(8 * n + 7)] = (bits_fmt >> 8) & 1U;
-        qr.modules[static_cast<size_t>(8 * n + 8)] = (bits_fmt >> 7) & 1U;
-        qr.modules[static_cast<size_t>(7 * n + 8)] = (bits_fmt >> 6) & 1U;
-        for (int i = 0; i <= 5; ++i) qr.modules[static_cast<size_t>(i * n + 8)] = (bits_fmt >> i) & 1U;
+        for (int i = 0; i <= 5; ++i) set_qr(i, 8, (bits_fmt >> (14 - i)) & 1U);
+        set_qr(7, 8, (bits_fmt >> 8) & 1U);
+        set_qr(8, 8, (bits_fmt >> 7) & 1U);
+        set_qr(8, 7, (bits_fmt >> 6) & 1U);
+        for (int i = 0; i <= 5; ++i) set_qr(8, i, (bits_fmt >> i) & 1U);
 
         // Top-right & bottom-left format strips: bits 7..0 at (n-8..n-1, 8), bits 8..14 at (8, n-7..n-1)
-        for (int i = 0; i < 8; ++i) qr.modules[static_cast<size_t>(8 * n + (n - 1 - i))] = (bits_fmt >> i) & 1U;
-        for (int i = 8; i < 15; ++i) qr.modules[static_cast<size_t>((n - 15 + i) * n + 8)] = (bits_fmt >> i) & 1U;
+        for (int i = 0; i < 8; ++i) set_qr(n - 1 - i, 8, (bits_fmt >> i) & 1U);
+        for (int i = 8; i < 15; ++i) set_qr(8, n - 15 + i, (bits_fmt >> i) & 1U);
     };
 
     apply_mask_format(0);

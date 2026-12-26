@@ -56,6 +56,7 @@ struct StudioCamSource {
     std::deque<std::vector<uint8_t>> high_prio_tx;
 
     std::mutex dec_mu;
+    std::condition_variable dec_cv;
     FFMpegDecoder* video_dec = nullptr;
     AVCodecID active_codec = AV_CODEC_ID_NONE;
     struct obs_source_frame2 obs_frame = {};
@@ -387,6 +388,7 @@ static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_bits
         dp->used = len;
         dp->pts = os_gettime_ns();
         s->video_dec->push_ready_packet(dp);
+        s->dec_cv.notify_one();
     }
 }
 
@@ -413,20 +415,19 @@ static void decode_loop(StudioCamSource* s) {
         DataPacket* pkt = nullptr;
         FFMpegDecoder* dec = nullptr;
         {
-            std::lock_guard<std::mutex> dlk(s->dec_mu);
-            dec = s->video_dec;
-            if (dec && dec->ready) {
-                pkt = dec->decodeQueue.next_item();
-            }
-        }
-        if (!pkt || !dec) {
-            os_sleep_ms(3);
-            continue;
-        }
-        bool got_output = false;
-        {
-            std::lock_guard<std::mutex> dlk(s->dec_mu);
-            if (s->video_dec == dec && dec->ready) {
+            std::unique_lock<std::mutex> dlk(s->dec_mu);
+            s->dec_cv.wait(dlk, [s, &dec, &pkt]() {
+                if (s->stop_flag.load()) return true;
+                dec = s->video_dec;
+                if (dec && dec->ready) {
+                    pkt = dec->decodeQueue.next_item();
+                    if (pkt) return true;
+                }
+                return false;
+            });
+            if (s->stop_flag.load()) break;
+            if (pkt && dec && s->video_dec == dec && dec->ready) {
+                bool got_output = false;
                 if (dec->decode_video(&s->obs_frame, pkt, &got_output) && got_output) {
                     if (!s->video_paused.load()) {
                         s->obs_frame.timestamp = pkt->pts;
@@ -654,6 +655,7 @@ static void sc_destroy(void* data) {
         s->high_prio_tx.clear();
     }
     s->tx_cv.notify_all();
+    s->dec_cv.notify_all();
     if (s->tx_thread.joinable()) s->tx_thread.join();
     if (s->rx_thread.joinable()) s->rx_thread.join();
     if (s->decode_thread.joinable()) s->decode_thread.join();

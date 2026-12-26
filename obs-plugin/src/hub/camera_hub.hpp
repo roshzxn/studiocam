@@ -77,6 +77,8 @@ public:
     void set_director_pin(const std::string& pin);
     std::string director_pin() const;
     std::string regenerate_director_pin();
+    void set_require_pin(bool req) { require_pin_ = req; }
+    bool require_pin() const { return require_pin_; }
     void bind_device_to_source(const std::string& device_id, const std::string& source_name);
     void unbind_source(const std::string& source_name);
     void update_preview_thumb(const std::string& source_name, const std::string& jpeg_b64);
@@ -162,6 +164,7 @@ private:
 
     uint32_t next_cam_id_ = 1;
     std::string director_pin_;
+    bool require_pin_ = false; // Instant zero-PIN auto-pairing on feat/browser-cam
 };
 
 } // namespace studiocam

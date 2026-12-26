@@ -192,8 +192,8 @@ inline const char* studiocam_browser_html() {
           <circle cx="32" cy="32" r="26" fill="none" stroke="#ef4444" stroke-width="6"/>
           <circle cx="32" cy="32" r="10" fill="#38bdf8"/>
         </svg>
-        <button id="tallyPill" class="pill hud-item" onclick="openPairModal()">STANDBY</button>
-        <button id="statsPill" class="pill hud-item" onclick="openPairModal()">● CONNECTING • --fps</button>
+        <button id="tallyPill" class="pill hud-item" onclick="togglePro()">STANDBY</button>
+        <button id="statsPill" class="pill hud-item" onclick="togglePro()">● CONNECTING • --fps</button>
         <button id="ifbPill" class="pill warn hud-item" onclick="toggleAudioMonitor()">🔇 MUTED</button>
         <button id="lensToggleBtn" class="pill active hud-item" onclick="toggleHudPart('lens')">LENS</button>
         <button id="toolsToggleBtn" class="pill active hud-item" onclick="toggleHudPart('tools')">TOOLS</button>
@@ -202,6 +202,7 @@ inline const char* studiocam_browser_html() {
         <button class="pill hud-item" onclick="toggleDim(true)">DIM</button>
       </div>
       <div class="top-pinned">
+        <button class="pill active hud-item" title="Open Browser Controller" onclick="location.href='/controller'">🎛 CTRL</button>
         <button id="fullBtn" class="pill active hud-item" title="Fullscreen (Hide Search Bar)" onclick="toggleFullscreenBarless()">⛶ FULL</button>
         <button class="pill gold hud-item" onclick="togglePro()">⚙ PRO</button>
       </div>
@@ -239,17 +240,18 @@ inline const char* studiocam_browser_html() {
     <strong style="color:#facc15;">StudioCam Browser Pro</strong>
     <button class="pill" onclick="togglePro(false)">✕</button>
   </div>
-  <div class="sec-title">OBS PAIRING & CAMERA</div>
-  <input id="proPinInput" class="field" placeholder="OBS Dock 6-digit PIN" />
+  <div class="sec-title">CAMERA & CONTROLLER</div>
+  <input id="proNameInput" class="field" placeholder="Camera Name (e.g. Chrome Cam)" />
   <select id="camSelect" class="field" style="font-size:12px;"></select>
-  <button class="primary-btn" onclick="applyProConnect()">Reconnect & Apply Camera</button>
+  <button class="primary-btn" onclick="applyProConnect()">Apply Camera & Reconnect</button>
+  <button class="rail-btn blue" style="padding:9px 12px;" onclick="location.href='/controller'">🎛 Open Browser Controller</button>
 
   <div class="sec-title">VIDEO ENCODING & FPS</div>
   <div class="row-wrap">
     <button class="rail-btn on" id="btn1080" onclick="setRes(1920,1080)">1080p</button>
     <button class="rail-btn" id="btn720" onclick="setRes(1280,720)">720p</button>
-    <button class="rail-btn on" id="btn30" onclick="setFps(30)">30 FPS</button>
-    <button class="rail-btn" id="btn60" onclick="setFps(60)">60 FPS</button>
+    <button class="rail-btn" id="btn30" onclick="setFps(30)">30 FPS</button>
+    <button class="rail-btn on" id="btn60" onclick="setFps(60)">60 FPS</button>
   </div>
   <div class="row-wrap">
     <button class="rail-btn on" id="btnFill" onclick="setFit(false)">FULL FILL</button>
@@ -267,14 +269,13 @@ inline const char* studiocam_browser_html() {
   <div class="row-wrap" id="customizeRow"></div>
 </div>
 
-<div id="pairModal">
+<div id="pairModal" class="hidden">
   <div class="card">
-    <h2>StudioCam Browser Camera</h2>
-    <p>Pair with OBS StudioCam Pro Console Dock using the 6-digit PIN shown inside OBS.</p>
-    <input id="camNameInput" class="field" placeholder="Camera Name (e.g. Safari Cam)" />
-    <input id="pinInput" class="field" inputmode="numeric" placeholder="Enter OBS Dock Pairing PIN" />
+    <h2>StudioCam 60 FPS Browser Camera</h2>
+    <p>No PIN required. Tap below if your browser needs permission to start the camera feed.</p>
+    <input id="camNameInput" class="field" placeholder="Camera Name (e.g. Chrome Cam)" />
     <div id="pairErr" class="err"></div>
-    <button class="primary-btn" onclick="startFromModal()">Pair & Start Camera</button>
+    <button class="primary-btn" onclick="startFromModal()">▶ Start 60 FPS Camera</button>
   </div>
 </div>
 
@@ -312,22 +313,15 @@ inline const char* studiocam_browser_html() {
   let micSource = null;
   let micZeroGain = null;
   let wakeLock = null;
-  let reqW = 1920, reqH = 1080, targetFps = 30;
+  let reqW = 1920, reqH = 1080;
+  let targetFps = parseInt(localStorage.getItem('sc_target_fps') || '60', 10) || 60;
   window.jpegQuality = 0.74;
   let currentDeviceId = localStorage.getItem('sc_browser_dev_id') || ('browser-' + Math.random().toString(36).slice(2, 10));
   localStorage.setItem('sc_browser_dev_id', currentDeviceId);
   const isSafari = /Safari/.test(navigator.userAgent) && !/Chrome|Chromium|Edg/.test(navigator.userAgent);
   const isIosSafari = /iPhone|iPad|iPod/.test(navigator.userAgent) && isSafari;
   let camName = localStorage.getItem('sc_cam_name') || (isSafari ? 'Safari Cam' : 'Chrome Cam');
-  let pairingPin = localStorage.getItem('sc_pin') || '';
-  if (location.hash && location.hash.includes('pin=')) {
-    const m = location.hash.match(/pin=([0-9A-Za-z]+)/);
-    if (m && m[1]) {
-      pairingPin = m[1];
-      localStorage.setItem('sc_pin', pairingPin);
-      history.replaceState(null, '', location.pathname + location.search);
-    }
-  }
+  let pairingPin = '';
 
   let selectedVideoDeviceId = '';
   let rearDevices = []; // sorted cameras when multiple rear lenses are exposed
@@ -371,8 +365,9 @@ inline const char* studiocam_browser_html() {
   let forceKeyframeNext = true;
 
   document.getElementById('camNameInput').value = camName;
-  document.getElementById('pinInput').value = pairingPin;
-  document.getElementById('proPinInput').value = pairingPin;
+  document.getElementById('proNameInput').value = camName;
+  document.getElementById('btn30').classList.toggle('on', targetFps === 30);
+  document.getElementById('btn60').classList.toggle('on', targetFps === 60);
 
   const capCanvas = document.createElement('canvas');
   const capCtx = capCanvas.getContext('2d', { alpha: false });
@@ -406,22 +401,26 @@ inline const char* studiocam_browser_html() {
 
   window.openPairModal = () => document.getElementById('pairModal').classList.remove('hidden');
 
-  window.startFromModal = async () => {
-    ensureAudioCtx();
-    pairingPin = document.getElementById('pinInput').value.trim();
-    camName = document.getElementById('camNameInput').value.trim() || camName;
-    localStorage.setItem('sc_pin', pairingPin);
-    localStorage.setItem('sc_cam_name', camName);
-    document.getElementById('proPinInput').value = pairingPin;
+  async function bootCameraAndLink(fromUserTap) {
+    if (fromUserTap) ensureAudioCtx();
     document.getElementById('pairErr').textContent = '';
-
     try {
       await startCameraStream();
       requestKeepAwake();
+      document.getElementById('pairModal').classList.add('hidden');
       connectWs();
     } catch (e) {
-      document.getElementById('pairErr').textContent = 'Camera access failed: ' + e.message;
+      document.getElementById('pairErr').textContent = 'Camera access required: ' + e.message;
+      document.getElementById('pairModal').classList.remove('hidden');
+      connectWs();
     }
+  }
+
+  window.startFromModal = async () => {
+    camName = document.getElementById('camNameInput').value.trim() || camName;
+    localStorage.setItem('sc_cam_name', camName);
+    document.getElementById('proNameInput').value = camName;
+    await bootCameraAndLink(true);
   };
 
   async function populateCameraChoices() {
@@ -445,8 +444,8 @@ inline const char* studiocam_browser_html() {
     stopCameraStream();
     if (paused) return;
     const videoConstraints = selectedVideoDeviceId
-      ? { deviceId: { exact: selectedVideoDeviceId }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps, max: targetFps } }
-      : { facingMode: { ideal: 'environment' }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps, max: targetFps } };
+      ? { deviceId: { exact: selectedVideoDeviceId }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps } }
+      : { facingMode: { ideal: 'environment' }, width: { ideal: reqW }, height: { ideal: reqH }, frameRate: { ideal: targetFps } };
     stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraints, audio: false });
     vf.srcObject = stream;
     await vf.play().catch(() => {});
@@ -559,6 +558,7 @@ inline const char* studiocam_browser_html() {
         rebuildScenes(msg);
         break;
       case 'cam_set':
+        if (typeof msg.paused === 'boolean') togglePause(msg.paused);
         if (msg.zoom) setZoom(msg.zoom);
         if (msg.lens) switchLensMode(msg.lens === 'ultra_wide' ? 'uw' : (msg.lens === 'telephoto' ? 't' : 'w'));
         break;
@@ -657,53 +657,71 @@ inline const char* studiocam_browser_html() {
     hwFrameCount = 0;
   }
 
-  async function ensureHwEncoder(w, h, fps) {
+  let encoderInitPromise = null;
+  let encoderInitKey = '';
+
+  function initHwEncoderFor(w, h, fps) {
     if (!preferWebCodecs || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
     const key = w + 'x' + h + '@' + fps;
     if (hwEncoder && activeEncoderCfg === key && hwEncoder.state === 'configured') return hwEncoder;
+    if (encoderInitPromise && encoderInitKey === key) return null;
 
-    closeHwEncoder();
-    const configs = [
-      { codec: 'avc1.420028', width: w, height: h, bitrate: (h >= 1080 ? 8000000 : 4500000), framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
-      { codec: 'avc1.42E01F', width: w, height: h, bitrate: (h >= 1080 ? 8000000 : 4500000), framerate: fps, latencyMode: 'realtime', avc: { format: 'annexb' } },
-    ];
-    let chosen = null;
-    for (const c of configs) {
-      try {
-        const sup = await VideoEncoder.isConfigSupported(c);
-        if (sup && sup.supported) { chosen = c; break; }
-      } catch (_) {}
-    }
-    if (!chosen) {
-      preferWebCodecs = false;
-      activeCodecName = 'MJPEG';
-      return null;
-    }
-
-    const enc = new VideoEncoder({
-      output: (chunk) => {
-        if (!ws || ws.readyState !== 1 || paused) return;
-        if (ws.bufferedAmount > 2 * 1024 * 1024 && chunk.type !== 'key') return;
-        const raw = new Uint8Array(chunk.byteLength);
-        chunk.copyTo(raw);
-        const flags = 0x01 | (chunk.type === 'key' ? 0x10 : 0x00); // FLAG_CODEC_H264 | FLAG_KEYFRAME
-        const pkt = packMediaFrame(1, flags, raw);
-        ws.send(pkt);
-        fpsCount++;
-        bytesSentSec += pkt.byteLength;
-      },
-      error: () => {
+    encoderInitKey = key;
+    encoderInitPromise = (async () => {
+      closeHwEncoder();
+      const bps = h >= 1080 ? (fps >= 50 ? 9000000 : 7000000) : (fps >= 50 ? 5500000 : 4000000);
+      // Constrained Baseline L4.2 first -> guarantees zero B-frame reordering latency at 1080p60
+      const configs = [
+        { codec: 'avc1.42002A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
+        { codec: 'avc1.42E02A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
+        { codec: 'avc1.4D002A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
+        { codec: 'avc1.64002A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
+        { codec: 'avc1.420028', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
+        { codec: 'avc1.42E01F', width: w, height: h, bitrate: bps, framerate: fps, latencyMode: 'realtime', avc: { format: 'annexb' } },
+      ];
+      let chosen = null;
+      for (const c of configs) {
+        try {
+          const sup = await VideoEncoder.isConfigSupported(c);
+          if (sup && sup.supported) { chosen = c; break; }
+        } catch (_) {}
+      }
+      if (!chosen) {
         preferWebCodecs = false;
         activeCodecName = 'MJPEG';
-        closeHwEncoder();
+        encoderInitPromise = null;
+        return;
       }
-    });
-    enc.configure(chosen);
-    hwEncoder = enc;
-    activeEncoderCfg = key;
-    activeCodecName = 'H264';
-    forceKeyframeNext = true;
-    return hwEncoder;
+
+      const enc = new VideoEncoder({
+        output: (chunk) => {
+          if (!ws || ws.readyState !== 1 || paused) return;
+          if (ws.bufferedAmount > 320 * 1024 && chunk.type !== 'key') {
+            forceKeyframeNext = true;
+            return;
+          }
+          const raw = new Uint8Array(chunk.byteLength);
+          chunk.copyTo(raw);
+          const flags = 0x01 | (chunk.type === 'key' ? 0x10 : 0x00); // FLAG_CODEC_H264 | FLAG_KEYFRAME
+          const pkt = packMediaFrame(1, flags, raw);
+          ws.send(pkt);
+          fpsCount++;
+          bytesSentSec += pkt.byteLength;
+        },
+        error: () => {
+          preferWebCodecs = false;
+          activeCodecName = 'MJPEG';
+          closeHwEncoder();
+        }
+      });
+      enc.configure(chosen);
+      hwEncoder = enc;
+      activeEncoderCfg = key;
+      activeCodecName = 'H264';
+      forceKeyframeNext = true;
+      encoderInitPromise = null;
+    })().catch(() => { encoderInitPromise = null; });
+    return null;
   }
 
   function compute16x9Crop(vw, vh, tw, th) {
@@ -722,34 +740,37 @@ inline const char* studiocam_browser_html() {
 
   let pumpHandle = null;
   let lastSendTs = 0;
-  async function processOneVideoFrame(nowTs) {
+  function processOneVideoFrame(nowTs, isRvfc) {
     if (paused || !ws || ws.readyState !== 1 || !stream || vf.videoWidth === 0) return;
-    const minInterval = 1000 / Math.max(15, targetFps) * 0.85;
-    if (nowTs - lastSendTs < minInterval) return;
+    if (!isRvfc) {
+      const minInterval = 1000 / Math.max(15, targetFps) * 0.90;
+      if (nowTs - lastSendTs < minInterval) return;
+    }
 
-    const tw = reqW, th = reqH;
-    const enc = await ensureHwEncoder(tw, th, targetFps);
-    if (enc && enc.state === 'configured') {
-      if (enc.encodeQueueSize > 3) return;
-      lastSendTs = nowTs;
-      const vw = vf.videoWidth, vh = vf.videoHeight;
-      const ratioMatch = Math.abs((vw / Math.max(1, vh)) - (tw / th)) < 0.05 && vw === tw && vh === th;
-      let vframe = null;
-      if (ratioMatch) {
-        // Zero-copy direct GPU VideoFrame from <video>
-        vframe = new VideoFrame(vf, { timestamp: Math.floor(performance.now() * 1000) });
-      } else {
-        // Aspect-safe 16:9 center-crop into canvas -> VideoFrame
-        if (capCanvas.width !== tw || capCanvas.height !== th) { capCanvas.width = tw; capCanvas.height = th; }
-        const c = compute16x9Crop(vw, vh, tw, th);
-        capCtx.drawImage(vf, c.sx, c.sy, c.sw, c.sh, 0, 0, tw, th);
-        vframe = new VideoFrame(capCanvas, { timestamp: Math.floor(performance.now() * 1000) });
+    const vw = vf.videoWidth, vh = vf.videoHeight;
+    const encW = vw & ~1, encH = vh & ~1;
+    if (encW < 2 || encH < 2) return;
+
+    if (preferWebCodecs && typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined') {
+      const enc = initHwEncoderFor(encW, encH, targetFps);
+      if (enc && enc.state === 'configured') {
+        if (enc.encodeQueueSize > 2) return;
+        lastSendTs = nowTs;
+        let vframe = null;
+        if (vw === encW && vh === encH) {
+          // 100% Zero-copy direct GPU VideoFrame from <video> at native even resolution
+          vframe = new VideoFrame(vf, { timestamp: Math.floor(performance.now() * 1000) });
+        } else {
+          if (capCanvas.width !== encW || capCanvas.height !== encH) { capCanvas.width = encW; capCanvas.height = encH; }
+          capCtx.drawImage(vf, 0, 0, vw, vh, 0, 0, encW, encH);
+          vframe = new VideoFrame(capCanvas, { timestamp: Math.floor(performance.now() * 1000) });
+        }
+        const isKey = forceKeyframeNext || (hwFrameCount % targetFps === 0);
+        forceKeyframeNext = false;
+        hwFrameCount++;
+        enc.encode(vframe, { keyFrame: isKey });
+        vframe.close();
       }
-      const isKey = forceKeyframeNext || (hwFrameCount % targetFps === 0);
-      forceKeyframeNext = false;
-      hwFrameCount++;
-      enc.encode(vframe, { keyFrame: isKey });
-      vframe.close();
       return;
     }
 
@@ -758,11 +779,11 @@ inline const char* studiocam_browser_html() {
     if (pendingJpeg || ws.bufferedAmount > 1024 * 1024) return;
     lastSendTs = nowTs;
     pendingJpeg = true;
-    const fallbackW = Math.min(tw, 1280), fallbackH = Math.min(th, 720);
+    const fallbackW = Math.min(reqW, 1280), fallbackH = Math.min(reqH, 720);
     if (capCanvas.width !== fallbackW || capCanvas.height !== fallbackH) {
       capCanvas.width = fallbackW; capCanvas.height = fallbackH;
     }
-    const c = compute16x9Crop(vf.videoWidth, vf.videoHeight, fallbackW, fallbackH);
+    const c = compute16x9Crop(vw, vh, fallbackW, fallbackH);
     capCtx.drawImage(vf, c.sx, c.sy, c.sw, c.sh, 0, 0, fallbackW, fallbackH);
     capCanvas.toBlob(async (blob) => {
       try {
@@ -781,18 +802,19 @@ inline const char* studiocam_browser_html() {
 
   function scheduleFramePump() {
     if (pumpHandle) return;
-    const tick = (now) => {
-      processOneVideoFrame(now || performance.now());
+    const tick = (now, isRvfc) => {
+      pumpHandle = 0;
+      processOneVideoFrame(now || performance.now(), isRvfc);
       if (vf.requestVideoFrameCallback && stream) {
-        pumpHandle = vf.requestVideoFrameCallback((t) => tick(t));
+        pumpHandle = vf.requestVideoFrameCallback((t) => tick(t, true));
       } else {
-        pumpHandle = requestAnimationFrame(tick);
+        pumpHandle = requestAnimationFrame((t) => tick(t, false));
       }
     };
     if (vf.requestVideoFrameCallback) {
-      pumpHandle = vf.requestVideoFrameCallback((t) => tick(t));
+      pumpHandle = vf.requestVideoFrameCallback((t) => tick(t, true));
     } else {
-      pumpHandle = requestAnimationFrame(tick);
+      pumpHandle = requestAnimationFrame((t) => tick(t, false));
     }
   }
   scheduleFramePump();
@@ -1086,8 +1108,10 @@ inline const char* studiocam_browser_html() {
   };
   window.setFps = async (f) => {
     targetFps = f;
+    localStorage.setItem('sc_target_fps', String(f));
     document.getElementById('btn30').classList.toggle('on', f === 30);
     document.getElementById('btn60').classList.toggle('on', f === 60);
+    closeHwEncoder();
     await startCameraStream().catch(() => {});
   };
   window.setFit = (fit) => {
@@ -1102,14 +1126,16 @@ inline const char* studiocam_browser_html() {
     document.getElementById('btnCodecAuto').classList.toggle('on', preferWebCodecs);
   };
   window.applyProConnect = async () => {
-    pairingPin = document.getElementById('proPinInput').value.trim();
-    document.getElementById('pinInput').value = pairingPin;
-    localStorage.setItem('sc_pin', pairingPin);
+    camName = document.getElementById('proNameInput').value.trim() || camName;
+    document.getElementById('camNameInput').value = camName;
+    localStorage.setItem('sc_cam_name', camName);
     selectedVideoDeviceId = document.getElementById('camSelect').value || selectedVideoDeviceId;
     await startCameraStream().catch(() => {});
     connectWs();
     togglePro(false);
   };
+
+  bootCameraAndLink(false);
 })();
 </script>
 </body>

@@ -158,17 +158,14 @@ int FFMpegDecoder::init(uint8_t* header, enum AVCodecID id, bool use_hw)
 		init_hw_decoder(this);
 	}
 
+	decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
+	decoder->flags2 |= AV_CODEC_FLAG2_FAST;
+	decoder->thread_type = FF_THREAD_SLICE;
+
 	ret = avcodec_open2(decoder, codec, NULL);
 	if (ret < 0) {
 		return ret;
 	}
-
-	// if (codec->capabilities & CODEC_CAP_TRUNC)
-	// 	decoder->flags |= CODEC_FLAG_TRUNC;
-	decoder->flags |= AV_CODEC_FLAG_LOW_DELAY;
-	decoder->flags2 |= AV_CODEC_FLAG2_FAST;
-	// decoder->flags2 |= AV_CODEC_FLAG2_CHUNKS;
-	decoder->thread_type = FF_THREAD_SLICE;
 
 	frame = av_frame_alloc();
 	if (!frame)
