@@ -141,9 +141,56 @@ void relay_usb_intercom_to_sources(uint32_t target_cam_id, const uint8_t* framed
 
 static socket_t connect_source_socket(StudioCamSource* s) {
     const std::string& id = s->device_id;
+    const uint16_t port = static_cast<uint16_t>(s->media_port);
+
+    if (id == "auto") {
+        // 1. Try connected CameraHub cameras first (USB or Wi-Fi)
+        for (const auto& rec : CameraHub::instance().cameras()) {
+            const std::string ip = strip_v4_prefix(rec.peer_ip);
+            if (!ip.empty() && ip != "127.0.0.1") {
+                socket_t sock = net_connect(ip.c_str(), port);
+                if (sock != INVALID_SOCKET) {
+                    const char* sname = obs_source_get_name(s->source);
+                    if (sname && sname[0]) {
+                        CameraHub::instance().bind_device_to_source(rec.device_id, sname);
+                    }
+                    return sock;
+                }
+            }
+        }
+        // 2. Try local USB forward (127.0.0.1)
+        socket_t local = net_connect("127.0.0.1", port);
+        if (local != INVALID_SOCKET) return local;
+        // 3. Fallback to configured Wi-Fi IP if explicitly set
+        if (!s->wifi_ip.empty() && s->wifi_ip != "127.0.0.1") {
+            return net_connect(s->wifi_ip.c_str(), port);
+        }
+        return INVALID_SOCKET;
+    }
+
     if (id.empty() || id == "wifi") {
-        if (s->wifi_ip.empty()) return INVALID_SOCKET;
-        return net_connect(s->wifi_ip.c_str(), static_cast<uint16_t>(s->media_port));
+        if (!s->wifi_ip.empty()) {
+            socket_t sock = net_connect(s->wifi_ip.c_str(), port);
+            if (sock != INVALID_SOCKET) return sock;
+        }
+        // Convenience fallback: if left at default localhost with no USB tunnel,
+        // connect automatically to the first camera registered in CameraHub.
+        if (s->wifi_ip.empty() || s->wifi_ip == "127.0.0.1") {
+            for (const auto& rec : CameraHub::instance().cameras()) {
+                const std::string ip = strip_v4_prefix(rec.peer_ip);
+                if (!ip.empty() && ip != "127.0.0.1") {
+                    socket_t sock = net_connect(ip.c_str(), port);
+                    if (sock != INVALID_SOCKET) {
+                        const char* sname = obs_source_get_name(s->source);
+                        if (sname && sname[0]) {
+                            CameraHub::instance().bind_device_to_source(rec.device_id, sname);
+                        }
+                        return sock;
+                    }
+                }
+            }
+        }
+        return INVALID_SOCKET;
     }
 
     // Check Android ADB
@@ -152,7 +199,8 @@ static socket_t connect_source_socket(StudioCamSource* s) {
         if (id == dev->serial) {
             int local_port = 47480 + (s->media_port % 100);
             if (s->adbMgr.AddForward(dev, local_port, s->media_port)) {
-                return net_connect("127.0.0.1", static_cast<uint16_t>(local_port));
+                socket_t sock = net_connect("127.0.0.1", static_cast<uint16_t>(local_port));
+                if (sock != INVALID_SOCKET) return sock;
             }
         }
     }
@@ -167,16 +215,28 @@ static socket_t connect_source_socket(StudioCamSource* s) {
         }
     }
 
+    // Check CameraHub live peer IP (tracks DHCP IP changes automatically)
+    {
+        CameraRecord rec;
+        if (CameraHub::instance().find_camera_by_device(id, rec)) {
+            const std::string ip = strip_v4_prefix(rec.peer_ip);
+            if (!ip.empty()) {
+                socket_t sock = net_connect(ip.c_str(), port);
+                if (sock != INVALID_SOCKET) return sock;
+            }
+        }
+    }
+
     // Check mDNS Wi-Fi
     s->mdnsMgr.ResetIter();
     while (Device* dev = s->mdnsMgr.NextDevice()) {
         if (id == dev->serial && dev->address[0] != '\0') {
-            return net_connect(dev->address, static_cast<uint16_t>(s->media_port));
+            return net_connect(dev->address, port);
         }
     }
 
     if (!s->wifi_ip.empty()) {
-        return net_connect(s->wifi_ip.c_str(), static_cast<uint16_t>(s->media_port));
+        return net_connect(s->wifi_ip.c_str(), port);
     }
     return INVALID_SOCKET;
 }
@@ -366,7 +426,7 @@ static void sc_update(void* data, obs_data_t* settings) {
     }
 
     const char* sname = obs_source_get_name(s->source);
-    if (!s->device_id.empty() && s->device_id != "wifi" && sname) {
+    if (!s->device_id.empty() && s->device_id != "wifi" && s->device_id != "auto" && sname) {
         CameraHub::instance().bind_device_to_source(s->device_id, sname);
     }
 }
@@ -415,6 +475,13 @@ static obs_properties_t* sc_properties(void* data) {
     auto* s = static_cast<StudioCamSource*>(data);
     obs_properties_t* p = obs_properties_create();
     obs_property_t* list = obs_properties_add_list(p, "device_id", "Phone Device", OBS_COMBO_TYPE_LIST, OBS_COMBO_FORMAT_STRING);
+    obs_property_list_add_string(list, "Auto (First Connected StudioCam)", "auto");
+    for (const auto& rec : CameraHub::instance().cameras()) {
+        const std::string ip = strip_v4_prefix(rec.peer_ip);
+        std::string label = "#" + std::to_string(rec.cam_id) + " " + rec.name;
+        if (!ip.empty()) label += " (" + ip + ")";
+        obs_property_list_add_string(list, label.c_str(), rec.device_id.c_str());
+    }
     obs_property_list_add_string(list, "Wi-Fi (Manual IP)", "wifi");
     if (s) {
         s->iosMgr.ResetIter();
@@ -447,7 +514,7 @@ static obs_properties_t* sc_properties(void* data) {
 }
 
 static void sc_defaults(obs_data_t* s) {
-    obs_data_set_default_string(s, "device_id", "wifi");
+    obs_data_set_default_string(s, "device_id", "auto");
     obs_data_set_default_string(s, "wifi_ip", "127.0.0.1");
     obs_data_set_default_int(s, "media_port", DEFAULT_MEDIA_PORT);
     obs_data_set_default_bool(s, "use_hw", true);

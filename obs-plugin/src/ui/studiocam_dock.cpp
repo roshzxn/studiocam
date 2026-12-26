@@ -41,6 +41,7 @@ QFrame* makeSectionCard(const QString& title, QWidget* parent, QVBoxLayout*& out
 } // namespace
 
 QString StudioCamDock::detectPrimaryLanIp() {
+    QString fallback;
     for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
         const auto flags = iface.flags();
         if (!flags.testFlag(QNetworkInterface::IsUp) ||
@@ -48,14 +49,20 @@ QString StudioCamDock::detectPrimaryLanIp() {
             flags.testFlag(QNetworkInterface::IsLoopBack)) {
             continue;
         }
+        const QString name = iface.name();
+        const bool is_virtual = name.startsWith("docker") || name.startsWith("br-") ||
+                                name.startsWith("veth") || name.startsWith("virbr") ||
+                                name.startsWith("tailscale") || name.startsWith("tun") ||
+                                name.startsWith("tap") || name.startsWith("wg");
         for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
             const QHostAddress addr = entry.ip();
             if (addr.protocol() == QAbstractSocket::IPv4Protocol && !addr.isLoopback()) {
-                return addr.toString();
+                if (!is_virtual) return addr.toString();
+                if (fallback.isEmpty()) fallback = addr.toString();
             }
         }
     }
-    return "127.0.0.1";
+    return fallback.isEmpty() ? "127.0.0.1" : fallback;
 }
 
 StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
@@ -629,10 +636,79 @@ void StudioCamDock::rebuildCameraCards() {
         const std::string dev_id = c.device_id;
         connect(name_btn, &QPushButton::clicked, this, [this, dev_id]() { selectCamera(dev_id); });
 
+        const uint32_t cid = c.cam_id;
+        auto* add_btn = new QPushButton("➕ Scene", card);
+        add_btn->setFixedHeight(20);
+        add_btn->setToolTip("Add this camera directly to the current OBS scene");
+        add_btn->setStyleSheet("background: #065F46; color: #ECFDF5; border: 1px solid #10B981; border-radius: 9px; padding: 1px 7px; font-size: 10px; font-weight: 700;");
+        const std::string cam_name = c.name;
+        const std::string cam_ip = c.peer_ip;
+        const std::string cam_src_name = c.source_name;
+        connect(add_btn, &QPushButton::clicked, this, [this, dev_id, cid, cam_name, cam_ip, cam_src_name]() {
+            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            if (!scene_src) {
+                showAlert(AlertSeverity::Warning, "No active OBS scene selected.");
+                return;
+            }
+            obs_scene_t* scene = obs_scene_from_source(scene_src);
+            if (!scene) {
+                obs_source_release(scene_src);
+                showAlert(AlertSeverity::Warning, "Current view is not a valid OBS scene.");
+                return;
+            }
+
+            std::string desired = !cam_src_name.empty() ? cam_src_name : ("StudioCam " + cam_name);
+            obs_source_t* existing = obs_get_source_by_name(desired.c_str());
+            if (existing && std::string(obs_source_get_id(existing)) != "studiocam_obs") {
+                obs_source_release(existing);
+                existing = nullptr;
+                desired = "StudioCam #" + std::to_string(cid) + " " + cam_name;
+                existing = obs_get_source_by_name(desired.c_str());
+                if (existing && std::string(obs_source_get_id(existing)) != "studiocam_obs") {
+                    obs_source_release(existing);
+                    existing = nullptr;
+                }
+            }
+
+            obs_data_t* settings = obs_data_create();
+            obs_data_set_string(settings, "device_id", dev_id.c_str());
+            if (!cam_ip.empty()) {
+                obs_data_set_string(settings, "wifi_ip", cam_ip.c_str());
+            }
+            obs_data_set_int(settings, "media_port", 47470);
+            obs_data_set_bool(settings, "use_hw", true);
+            obs_data_set_bool(settings, "activated", true);
+
+            obs_source_t* cam_src = existing;
+            if (!cam_src) {
+                cam_src = obs_source_create("studiocam_obs", desired.c_str(), settings, nullptr);
+            } else {
+                obs_source_update(cam_src, settings);
+            }
+            obs_data_release(settings);
+
+            if (cam_src) {
+                if (!obs_scene_find_source(scene, obs_source_get_name(cam_src))) {
+                    obs_scene_add(scene, cam_src);
+                }
+                obs_source_set_enabled(cam_src, true);
+                CameraHub::instance().bind_device_to_source(dev_id, obs_source_get_name(cam_src));
+                showAlert(AlertSeverity::Success,
+                    QString("Added '%1' to scene '%2' (%3).")
+                        .arg(QString::fromUtf8(obs_source_get_name(cam_src)),
+                             QString::fromUtf8(obs_source_get_name(scene_src)),
+                             QString::fromStdString(cam_ip.empty() ? "USB" : cam_ip)));
+                obs_source_release(cam_src);
+            } else {
+                showAlert(AlertSeverity::Critical, "Failed to create StudioCam source.");
+            }
+            obs_source_release(scene_src);
+            refreshRoster();
+        });
+
         auto* talk_pick_btn = new QPushButton("🎙 Talk", card);
         talk_pick_btn->setFixedHeight(20);
         talk_pick_btn->setStyleSheet("background: #1E293B; border: 1px solid #334155; border-radius: 9px; padding: 1px 7px; font-size: 10px;");
-        const uint32_t cid = c.cam_id;
         connect(talk_pick_btn, &QPushButton::clicked, this, [this, dev_id, cid]() {
             selectCamera(dev_id);
             int idx = target_combo_->findData(static_cast<uint>(cid));
@@ -644,6 +720,7 @@ void StudioCamDock::rebuildCameraCards() {
             .arg(c.video_paused ? "#F59E0B" : tally_color, c.video_paused ? "#000000" : tally_fg));
 
         row1->addWidget(name_btn, 1);
+        row1->addWidget(add_btn);
         row1->addWidget(talk_pick_btn);
         row1->addWidget(tally_badge);
         cv->addLayout(row1);
