@@ -1,7 +1,23 @@
 #include "tally_engine.hpp"
+#include "camera_hub.hpp"
+#include <QMetaObject>
+#include <QThread>
 #include <util/bmem.h>
 
 namespace studiocam {
+
+namespace {
+// OBS fires scene/transition signals from its video and audio threads too, but the
+// tally ends up on Qt sockets, which only work from the thread that owns them.
+void refresh_on_ui_thread(TallyEngine* self) {
+    QObject& ui = CameraHub::instance();
+    if (QThread::currentThread() == ui.thread()) {
+        self->refresh();
+    } else {
+        QMetaObject::invokeMethod(&ui, [self]() { self->refresh(); }, Qt::QueuedConnection);
+    }
+}
+} // namespace
 
 TallyEngine& TallyEngine::instance() {
     static TallyEngine inst;
@@ -34,7 +50,7 @@ void TallyEngine::frontend_event_cb(enum obs_frontend_event event, void* param) 
 }
 
 void TallyEngine::scene_signal_cb(void* param, calldata_t*) {
-    static_cast<TallyEngine*>(param)->refresh();
+    refresh_on_ui_thread(static_cast<TallyEngine*>(param));
 }
 
 void TallyEngine::transition_start_cb(void* param, calldata_t*) {
@@ -46,7 +62,7 @@ void TallyEngine::transition_start_cb(void* param, calldata_t*) {
             self->outgoing_program_sources_ = self->last_settled_program_sources_;
         }
     }
-    self->refresh();
+    refresh_on_ui_thread(self);
 }
 
 void TallyEngine::transition_stop_cb(void* param, calldata_t*) {
@@ -56,7 +72,7 @@ void TallyEngine::transition_stop_cb(void* param, calldata_t*) {
         self->transition_active_ = false;
         self->outgoing_program_sources_.clear();
     }
-    self->refresh();
+    refresh_on_ui_thread(self);
 }
 
 namespace {
@@ -257,6 +273,7 @@ void TallyEngine::refresh() {
     std::unordered_set<std::string> outgoing;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (!running_) return; // a queued refresh can land after stop()
         is_trans = transition_active_;
         outgoing = outgoing_program_sources_;
     }

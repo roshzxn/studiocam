@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QRandomGenerator>
+#include <QThread>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -1293,6 +1294,13 @@ void CameraHub::send_tally_to_camera(ClientConn& c, const CameraRecord& rec, con
 }
 
 void CameraHub::push_tally_snapshot(const TallySnapshot& snap) {
+    if (QThread::currentThread() != thread()) {
+        // Sources call this from their network threads. Send the latest state, not a stale copy.
+        QMetaObject::invokeMethod(this, [this]() {
+            push_tally_snapshot(TallyEngine::instance().snapshot());
+        }, Qt::QueuedConnection);
+        return;
+    }
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& kv : conns_) {
         if (kv.second.authenticated && kv.second.role == "camera") {
