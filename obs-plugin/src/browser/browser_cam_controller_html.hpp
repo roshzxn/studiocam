@@ -339,6 +339,7 @@ inline const char* studiocam_browser_controller_html() {
 
   window.sendObsCmd = (action, extra) => {
     sendJson(Object.assign({ type: 'obs_cmd', action }, extra || {}));
+    if (action === 'add_camera_to_scene') showControllerNotice('Added camera to current OBS scene');
   };
 
   window.toggleStream = () => {
@@ -355,6 +356,18 @@ inline const char* studiocam_browser_controller_html() {
     document.getElementById('tapModeBtn').classList.toggle('live', tapDirectLive);
   };
 
+  function showControllerNotice(msg, isWarn) {
+    const sub = document.getElementById('connSub');
+    if (!sub) return;
+    sub.textContent = msg;
+    sub.style.color = isWarn ? '#facc15' : '#6ee7b7';
+    clearTimeout(sub._t);
+    sub._t = setTimeout(() => {
+      sub.textContent = location.host + ' • Zero-PIN Director Link';
+      sub.style.color = '';
+    }, 2400);
+  }
+
   window.sendCue = (cueText) => {
     if (!cueText) return;
     sendJson({
@@ -364,6 +377,7 @@ inline const char* studiocam_browser_controller_html() {
       cue: cueText,
       pttActive: pttActive
     });
+    showControllerNotice('Cue sent: "' + cueText + '"');
   };
 
   window.sendCustomCue = () => {
@@ -614,7 +628,7 @@ inline const char* studiocam_browser_controller_html() {
     si[0] = 0x53; si[1] = 0x49;
     si[2] = 0x02; // PROTO_VERSION = 2
     si[3] = 0x01 | 0x02 | 0x08; // ptt_active | is_director | pcm16
-    dv.setUint32(4, 0, false);
+    dv.setUint32(4, 1000, false); // Distinct Controller Director source ID (avoids seq collision with OBS Dock id=0)
     dv.setUint32(8, targetCamIdNumeric(), false);
     dv.setUint32(12, (icomSeq++) >>> 0, false);
     dv.setUint16(16, pcm16Bytes.length, false);
@@ -666,7 +680,8 @@ inline const char* studiocam_browser_controller_html() {
       micSource.connect(micProc);
       micProc.connect(micZeroGain);
       micZeroGain.connect(audioCtx.destination);
-    } catch (_) {
+    } catch (e) {
+      showControllerNotice('Mic access blocked — allow microphone for Walkie-Talkie', true);
       stopPtt();
     }
   }
@@ -733,6 +748,16 @@ inline const char* studiocam_browser_controller_html() {
     dedupSeen.add(key); dedupOrder.push(key);
     if (dedupOrder.length > 128) dedupSeen.delete(dedupOrder.shift());
     ensureAudioCtx();
+    const b = document.getElementById('ifbBtn');
+    if (b) {
+      b.className = 'pill live';
+      b.textContent = '🎙 CAM #' + srcId + ' TALKING';
+      clearTimeout(b._t);
+      b._t = setTimeout(() => {
+        b.className = 'pill ' + (monitorOn ? 'pvw' : 'warn');
+        b.textContent = monitorOn ? '🔊 MONITOR ON' : '🔇 MONITOR OFF';
+      }, 450);
+    }
     const pcmBytes = si.subarray(18);
     const samples = pcmBytes.length >> 1;
     if (!samples) return;

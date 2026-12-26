@@ -361,7 +361,7 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
         return;
     }
 
-    if (req_line.startsWith("GET /icon.svg ")) {
+    if (req_line.startsWith("GET /icon.svg ") || req_line.startsWith("GET /favicon.ico ")) {
         const QByteArray svg = R"SVG(<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128"><rect width="128" height="128" rx="28" fill="#090c12"/><circle cx="64" cy="64" r="40" fill="none" stroke="#ef4444" stroke-width="10"/><circle cx="64" cy="64" r="16" fill="#38bdf8"/></svg>)SVG";
         const QByteArray resp =
             "HTTP/1.1 200 OK\r\nContent-Type: image/svg+xml\r\nCache-Control: public, max-age=3600\r\nContent-Length: " +

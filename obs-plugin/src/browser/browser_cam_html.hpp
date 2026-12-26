@@ -557,8 +557,10 @@ inline const char* studiocam_browser_html() {
   }
 
   function scheduleOrientationSync() {
+    updateVideoTransform();
     clearTimeout(orientDebounceTimer);
     orientDebounceTimer = setTimeout(() => {
+      updateVideoTransform();
       drawGrid();
       syncOrientationWithStream(true);
     }, 180);
@@ -569,6 +571,7 @@ inline const char* studiocam_browser_html() {
   window.addEventListener('orientationchange', scheduleOrientationSync);
   window.addEventListener('resize', scheduleOrientationSync);
   vf.addEventListener('resize', () => {
+    updateVideoTransform();
     closeHwEncoder();
     forceKeyframeNext = true;
     drawGrid();
