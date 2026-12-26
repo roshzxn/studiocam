@@ -111,6 +111,12 @@ public:
     void broadcast_roster();
     void push_tally_snapshot(const TallySnapshot& snap);
 
+    // Scene the operator is working on: preview in Studio Mode, so nothing pops up on air.
+    // Caller releases it.
+    static obs_source_t* editing_scene();
+
+    void release_all_hidden_items();
+
     std::vector<CameraRecord> cameras() const;
     bool find_camera_by_id(uint32_t cam_id, CameraRecord& out) const;
     bool find_camera_by_device(const std::string& device_id, CameraRecord& out) const;

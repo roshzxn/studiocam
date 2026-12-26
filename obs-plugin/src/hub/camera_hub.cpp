@@ -157,7 +157,6 @@ void CameraHub::stop() {
     // Close & delete client sockets BEFORE deleting server_ to prevent QObject child UAF (#13)
     std::vector<QTcpSocket*> socks;
     std::vector<VirtualCloseFn> vcloses;
-    std::vector<std::string> devs;
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto& kv : conns_) {
@@ -167,7 +166,6 @@ void CameraHub::stop() {
         conns_.clear();
         sock_to_id_.clear();
         cameras_.clear();
-        for (auto& hkv : hidden_items_by_dev_) devs.push_back(hkv.first);
     }
     for (QTcpSocket* s : socks) {
         s->disconnect(this);
@@ -180,9 +178,7 @@ void CameraHub::stop() {
     server_->close();
     delete server_;
     server_ = nullptr;
-    for (const auto& d : devs) {
-        release_hidden_items_for(d);
-    }
+    release_all_hidden_items();
 }
 
 void CameraHub::load_config() {
@@ -908,6 +904,13 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj, std::
     }
 }
 
+obs_source_t* CameraHub::editing_scene() {
+    if (obs_frontend_preview_program_mode_active()) {
+        if (obs_source_t* preview = obs_frontend_get_current_preview_scene()) return preview;
+    }
+    return obs_frontend_get_current_scene();
+}
+
 void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
     const QString action = obj.value("action").toString();
     const QString scene_name = obj.value("scene").toString();
@@ -972,7 +975,7 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
         const std::string dev_id = obj.value("deviceId").toString().toStdString();
         CameraRecord rec;
         if (!dev_id.empty() && find_camera_by_device(dev_id, rec)) {
-            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            obs_source_t* scene_src = editing_scene();
             obs_scene_t* scene = scene_src ? obs_scene_from_source(scene_src) : nullptr;
             if (scene) {
                 std::string desired = !rec.source_name.empty()
@@ -1008,6 +1011,15 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
             emit rosterUpdated();
         }
     }
+}
+
+void CameraHub::release_all_hidden_items() {
+    std::vector<std::string> devs;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& kv : hidden_items_by_dev_) devs.push_back(kv.first);
+    }
+    for (const auto& d : devs) release_hidden_items_for(d);
 }
 
 void CameraHub::release_hidden_items_for(const std::string& device_id) {

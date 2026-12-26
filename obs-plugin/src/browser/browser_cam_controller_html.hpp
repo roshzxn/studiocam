@@ -279,7 +279,7 @@ inline const char* studiocam_browser_controller_html() {
   let micProc = null;
   let micSource = null;
   let micZeroGain = null;
-  let icomSeq = 1;
+  let icomSeq = Math.floor(Math.random() * 0x7fffffff);
   const dedupSeen = new Set();
   const dedupOrder = [];
   const quickCues = ['ZOOM IN', 'WIDER', 'HOLD', 'PAN LEFT', 'PAN RIGHT', 'FOCUS CHECK', 'GOING LIVE', 'STAND DOWN'];

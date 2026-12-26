@@ -79,6 +79,7 @@ private:
     std::unordered_set<std::string> outgoing_program_sources_;
     bool running_ = false;
     bool transition_active_ = false;
+    bool scenes_closing_ = false; // UI thread only
 };
 
 inline const char* tally_state_str(TallyState st) {

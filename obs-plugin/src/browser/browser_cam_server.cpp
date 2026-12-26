@@ -582,7 +582,7 @@ void BrowserCamServer::relay_intercom_to_browsers(uint32_t target_cam_id, const 
     QMetaObject::invokeMethod(this, [this, target_cam_id, payload]() {
         for (auto& kv : sessions_) {
             const Session& s = kv.second;
-            if (!s.is_websocket || !s.authenticated) continue;
+            if (!s.is_websocket || !s.authenticated || s.cam_id == 0) continue; // cam 0 = a director, would hear themselves
             if (target_cam_id != 0 && s.cam_id != target_cam_id) continue;
             send_ws_frame(s.sock, 0x2, payload);
         }

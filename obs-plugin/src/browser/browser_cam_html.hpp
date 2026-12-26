@@ -365,7 +365,7 @@ inline const char* studiocam_browser_html() {
   let cleanMode = false;
   let audioMonitorOn = true;
   let pttActive = false;
-  let icomSeq = 1;
+  let icomSeq = Math.floor(Math.random() * 0x7fffffff);
   let lastCue = '';
   let fpsCount = 0;
   let bytesSentSec = 0;

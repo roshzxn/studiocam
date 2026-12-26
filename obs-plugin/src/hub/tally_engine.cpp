@@ -121,8 +121,18 @@ void TallyEngine::on_frontend_event(enum obs_frontend_event event) {
             attach_transition_signals();
             refresh();
             break;
-        case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
+        case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+        case OBS_FRONTEND_EVENT_EXIT:
+            // OBS is about to free every scene, and can't while we hold references
+            scenes_closing_ = true;
+            detach_transition_signals();
+            detach_scene_signals();
+            CameraHub::instance().release_all_hidden_items();
+            break;
         case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+            scenes_closing_ = false;
+            [[fallthrough]];
+        case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
             attach_scene_signals();
             attach_transition_signals();
             refresh();
@@ -172,6 +182,7 @@ void TallyEngine::detach_transition_signals() {
 
 void TallyEngine::attach_transition_signals() {
     detach_transition_signals();
+    if (scenes_closing_) return;
     obs_source_t* trans = obs_frontend_get_current_transition();
     if (!trans) return;
     if (signal_handler_t* sh = obs_source_get_signal_handler(trans)) {
@@ -201,6 +212,7 @@ void TallyEngine::detach_scene_signals() {
 
 void TallyEngine::attach_scene_signals() {
     detach_scene_signals();
+    if (scenes_closing_) return;
     struct obs_frontend_source_list list = {};
     obs_frontend_get_scenes(&list);
     for (size_t i = 0; i < list.sources.num; ++i) {

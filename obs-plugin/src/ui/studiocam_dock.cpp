@@ -816,7 +816,7 @@ void StudioCamDock::rebuildCameraCards() {
         const std::string cam_ip = c.peer_ip;
         const std::string cam_src_name = c.source_name;
         connect(add_btn, &QPushButton::clicked, this, [this, dev_id, cid, cam_name, cam_ip, cam_src_name]() {
-            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            obs_source_t* scene_src = CameraHub::editing_scene();
             if (!scene_src) {
                 showAlert(AlertSeverity::Warning, "No active OBS scene selected.");
                 return;
@@ -1162,7 +1162,7 @@ void StudioCamDock::onAddToSceneClicked() {
         showAlert(AlertSeverity::Warning, "Select a connected camera first.");
         return;
     }
-    obs_source_t* scene_src = obs_frontend_get_current_scene();
+    obs_source_t* scene_src = CameraHub::editing_scene();
     if (!scene_src) return;
     obs_scene_t* scene = obs_scene_from_source(scene_src);
     if (scene) {

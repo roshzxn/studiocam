@@ -3,6 +3,7 @@
 #include "../../../shared-protocol/include/studiocam_proto.h"
 #include <QMediaDevices>
 #include <QMetaObject>
+#include <QRandomGenerator>
 #include <QThread>
 #include <algorithm>
 #include <cmath>
@@ -24,6 +25,7 @@ IntercomEngine& IntercomEngine::instance() {
 bool IntercomEngine::start(uint16_t udp_port) {
     if (udp_) return true;
     udp_port_ = udp_port;
+    seq_.store(QRandomGenerator::global()->generate()); // phones may still remember our last run's numbers
 
     int err = 0;
     enc_ = opus_encoder_create(SAMPLE_RATE, CHANNELS, OPUS_APPLICATION_VOIP, &err);
