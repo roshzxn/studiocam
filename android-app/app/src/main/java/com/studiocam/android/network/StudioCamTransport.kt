@@ -26,6 +26,7 @@ object ProtoFraming {
     const val PKT_INTERCOM_OPUS: Byte = 3
     const val PKT_META_FACE: Byte = 4
     const val PKT_KEEPALIVE: Byte = 6
+    const val PKT_DEVICE_ID: Byte = 7
     const val FLAG_H264: Byte = 0x01
     const val FLAG_HEVC: Byte = 0x02
     const val FLAG_KEYFRAME: Byte = 0x10
@@ -118,7 +119,9 @@ class StudioCamTransport(
     @Volatile private var controlOut: OutputStream? = null
     @Volatile private var udpSocket: DatagramSocket? = null
     @Volatile private var discoverySocket: DatagramSocket? = null
-    private val seq = AtomicInteger(0)
+    // Random start, otherwise OBS drops our first packets after an app restart as duplicates
+    private val seq = AtomicInteger(kotlin.random.Random.nextInt())
+    @Volatile private var myCamId = 1 // OBS assigns the real one in hello_ack
 
     fun start(initialHubHost: String, initialPin: String = "") {
         hubHost = initialHubHost.trim()
@@ -201,6 +204,17 @@ class StudioCamTransport(
                 sock.tcpNoDelay = true
                 sock.keepAlive = true
                 sock.sendBufferSize = 512 * 1024
+                // Say who we are first, so OBS can link this stream (USB included) to our tally
+                try {
+                    sock.getOutputStream().write(
+                        ProtoFraming.packMediaFrame(
+                            ProtoFraming.PKT_DEVICE_ID, 0, System.nanoTime() / 1000L, deviceId.toByteArray(Charsets.UTF_8)
+                        )
+                    )
+                } catch (_: Exception) {
+                    try { sock.close() } catch (_: Exception) {}
+                    continue
+                }
                 synchronized(sockLock) {
                     val prev = mediaSock
                     mediaSock = sock
@@ -357,6 +371,7 @@ class StudioCamTransport(
                 })
             }
             "pong" -> Unit
+            "hello_ack" -> myCamId = obj.optInt("camId", 1)
             "auth_error" -> {
                 onAuthError?.invoke(obj.optString("reason", "Invalid StudioCam PIN"))
             }
@@ -487,7 +502,7 @@ class StudioCamTransport(
         bgExec.execute {
             try {
                 val ds = udpSocket ?: return@execute
-                val pkt = ProtoFraming.packIntercomUdp(true, isDirector, 1, targetCamId, seq.incrementAndGet(), opus)
+                val pkt = ProtoFraming.packIntercomUdp(true, isDirector, myCamId, targetCamId, seq.incrementAndGet(), opus)
                 val addr = InetAddress.getByName(hubHost)
                 ds.send(DatagramPacket(pkt, pkt.size, addr, 47472))
             } catch (_: Exception) {}
@@ -504,7 +519,7 @@ class StudioCamTransport(
                     val start = part * half
                     val end = if (part == 0) half else pcm.size
                     val chunk = pcm.copyOfRange(start, end)
-                    val pkt = ProtoFraming.packIntercomUdp(true, isDirector, 1, targetCamId, seq.incrementAndGet(), chunk)
+                    val pkt = ProtoFraming.packIntercomUdp(true, isDirector, myCamId, targetCamId, seq.incrementAndGet(), chunk)
                     pkt[3] = (pkt[3].toInt() or 0x08).toByte()
                     ds.send(DatagramPacket(pkt, pkt.size, addr, 47472))
                 }

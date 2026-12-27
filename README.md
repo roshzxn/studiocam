@@ -99,12 +99,10 @@ studiocam/
   ```
 
 ```bash
-cd obs-plugin
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-./install.sh
+./obs-plugin/install.sh   # builds and installs
 ```
+
+To update later: `git pull && ./obs-plugin/install.sh`, then restart OBS. Your settings and PIN are kept.
 
 Launch OBS Studio, open **Docks → StudioCam Pro Console**, copy the 6-digit **Pairing PIN**, pick your custom Director mic & headset in the Dock, and bind a push-to-talk key in **Settings → Hotkeys → StudioCam Push-to-Talk**.
 
@@ -130,7 +128,7 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
 ### 4. Use Any Browser (Chrome / Safari) Without Installing an App (`feat/browser-cam`)
 Launch OBS Studio and look at **Browser URL** in **StudioCam Pro Console**:
 - **On the same OBS PC**: open `http://localhost:47474` in Chrome or Firefox (`Open` button in Dock).
-- **On iPhone Safari / Android Chrome / another PC**: open `https://<OBS_LAN_IP>:47475`, accept the auto-generated self-signed TLS cert once (`Advanced → Proceed / Visit Website`), enter your 6-digit **Pairing PIN**, and click **`➕ Scene`** in OBS Dock.
+- **On iPhone Safari / Android Chrome / another PC**: open `https://<OBS_LAN_IP>:47475`, accept the auto-generated self-signed TLS cert once (`Advanced → Proceed / Visit Website`), enter your 6-digit **Pairing PIN** (the dock's QR code and `Copy` link fill it in), and click **`➕ Scene`** in OBS Dock.
 
 ---
 

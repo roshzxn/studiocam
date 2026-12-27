@@ -235,6 +235,14 @@ net_connect(struct addrinfo *addr, struct sockaddr* bind_saddr, uint16_t port) {
         goto ERROR_OUT;
     }
 
+    // select() also wakes up for a refused connection
+    {
+        int err = 0;
+        socklen_t err_len = sizeof(err);
+        if (getsockopt(sock, SOL_SOCKET, SO_ERROR, (char*)&err, &err_len) != 0 || err != 0)
+            goto ERROR_OUT;
+    }
+
     if (!set_nonblock(sock, 0)) {
     ERROR_OUT:
         net_close(sock);

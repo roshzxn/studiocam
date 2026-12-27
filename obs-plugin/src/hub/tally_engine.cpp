@@ -1,7 +1,23 @@
 #include "tally_engine.hpp"
+#include "camera_hub.hpp"
+#include <QMetaObject>
+#include <QThread>
 #include <util/bmem.h>
 
 namespace studiocam {
+
+namespace {
+// OBS fires scene/transition signals from its video and audio threads too, but the
+// tally ends up on Qt sockets, which only work from the thread that owns them.
+void refresh_on_ui_thread(TallyEngine* self) {
+    QObject& ui = CameraHub::instance();
+    if (QThread::currentThread() == ui.thread()) {
+        self->refresh();
+    } else {
+        QMetaObject::invokeMethod(&ui, [self]() { self->refresh(); }, Qt::QueuedConnection);
+    }
+}
+} // namespace
 
 TallyEngine& TallyEngine::instance() {
     static TallyEngine inst;
@@ -34,7 +50,7 @@ void TallyEngine::frontend_event_cb(enum obs_frontend_event event, void* param) 
 }
 
 void TallyEngine::scene_signal_cb(void* param, calldata_t*) {
-    static_cast<TallyEngine*>(param)->refresh();
+    refresh_on_ui_thread(static_cast<TallyEngine*>(param));
 }
 
 void TallyEngine::transition_start_cb(void* param, calldata_t*) {
@@ -46,7 +62,7 @@ void TallyEngine::transition_start_cb(void* param, calldata_t*) {
             self->outgoing_program_sources_ = self->last_settled_program_sources_;
         }
     }
-    self->refresh();
+    refresh_on_ui_thread(self);
 }
 
 void TallyEngine::transition_stop_cb(void* param, calldata_t*) {
@@ -56,7 +72,7 @@ void TallyEngine::transition_stop_cb(void* param, calldata_t*) {
         self->transition_active_ = false;
         self->outgoing_program_sources_.clear();
     }
-    self->refresh();
+    refresh_on_ui_thread(self);
 }
 
 namespace {
@@ -105,8 +121,18 @@ void TallyEngine::on_frontend_event(enum obs_frontend_event event) {
             attach_transition_signals();
             refresh();
             break;
-        case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
+        case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CLEANUP:
+        case OBS_FRONTEND_EVENT_EXIT:
+            // OBS is about to free every scene, and can't while we hold references
+            scenes_closing_ = true;
+            detach_transition_signals();
+            detach_scene_signals();
+            CameraHub::instance().release_all_hidden_items();
+            break;
         case OBS_FRONTEND_EVENT_SCENE_COLLECTION_CHANGED:
+            scenes_closing_ = false;
+            [[fallthrough]];
+        case OBS_FRONTEND_EVENT_SCENE_LIST_CHANGED:
             attach_scene_signals();
             attach_transition_signals();
             refresh();
@@ -156,6 +182,7 @@ void TallyEngine::detach_transition_signals() {
 
 void TallyEngine::attach_transition_signals() {
     detach_transition_signals();
+    if (scenes_closing_) return;
     obs_source_t* trans = obs_frontend_get_current_transition();
     if (!trans) return;
     if (signal_handler_t* sh = obs_source_get_signal_handler(trans)) {
@@ -185,6 +212,7 @@ void TallyEngine::detach_scene_signals() {
 
 void TallyEngine::attach_scene_signals() {
     detach_scene_signals();
+    if (scenes_closing_) return;
     struct obs_frontend_source_list list = {};
     obs_frontend_get_scenes(&list);
     for (size_t i = 0; i < list.sources.num; ++i) {
@@ -257,6 +285,7 @@ void TallyEngine::refresh() {
     std::unordered_set<std::string> outgoing;
     {
         std::lock_guard<std::mutex> lk(mu_);
+        if (!running_) return; // a queued refresh can land after stop()
         is_trans = transition_active_;
         outgoing = outgoing_program_sources_;
     }

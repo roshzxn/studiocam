@@ -2,6 +2,9 @@
 #include "../hub/camera_hub.hpp"
 #include "../../../shared-protocol/include/studiocam_proto.h"
 #include <QMediaDevices>
+#include <QMetaObject>
+#include <QRandomGenerator>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,6 +25,7 @@ IntercomEngine& IntercomEngine::instance() {
 bool IntercomEngine::start(uint16_t udp_port) {
     if (udp_) return true;
     udp_port_ = udp_port;
+    seq_.store(QRandomGenerator::global()->generate()); // phones may still remember our last run's numbers
 
     int err = 0;
     enc_ = opus_encoder_create(SAMPLE_RATE, CHANNELS, OPUS_APPLICATION_VOIP, &err);
@@ -295,6 +299,16 @@ void IntercomEngine::onUdpReadyRead() {
 }
 
 void IntercomEngine::handle_incoming_packet(const uint8_t* data, size_t len, const QHostAddress& sender, uint16_t sender_port) {
+    if (QThread::currentThread() != thread()) {
+        // USB phones deliver talkback on the source's network thread
+        const QByteArray copy(reinterpret_cast<const char*>(data), static_cast<qsizetype>(len));
+        QMetaObject::invokeMethod(this, [this, copy, sender, sender_port]() {
+            handle_incoming_packet(reinterpret_cast<const uint8_t*>(copy.constData()),
+                                   static_cast<size_t>(copy.size()), sender, sender_port);
+        }, Qt::QueuedConnection);
+        return;
+    }
+
     IntercomUdpHeader hdr{};
     if (!decode_intercom_header(data, len, hdr)) return;
 

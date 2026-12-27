@@ -46,7 +46,7 @@ struct CameraRecord {
 };
 
 using VirtualSendFn = std::function<void(const QJsonObject&)>;
-using VirtualCloseFn = std::function<void()>;
+using VirtualCloseFn = std::function<void(bool force)>; // force = drop now, don't wait to flush
 
 struct ClientConn {
     uint64_t conn_id = 0;
@@ -58,6 +58,7 @@ struct ClientConn {
     std::string device_id;
     std::string virtual_peer_ip;
     uint32_t cam_id = 0;
+    int64_t last_rx_ms = 0;
     QByteArray rx_buf;
     VirtualSendFn virtual_send;
     VirtualCloseFn virtual_close;
@@ -110,6 +111,12 @@ public:
     void broadcast_roster();
     void push_tally_snapshot(const TallySnapshot& snap);
 
+    // Scene the operator is working on: preview in Studio Mode, so nothing pops up on air.
+    // Caller releases it.
+    static obs_source_t* editing_scene();
+
+    void release_all_hidden_items();
+
     std::vector<CameraRecord> cameras() const;
     bool find_camera_by_id(uint32_t cam_id, CameraRecord& out) const;
     bool find_camera_by_device(const std::string& device_id, CameraRecord& out) const;
@@ -137,6 +144,7 @@ private:
     void execute_obs_cmd(const QJsonObject& obj);
     void apply_pause_in_obs(const std::string& device_id, const std::string& source_name, bool paused);
     void release_hidden_items_for(const std::string& device_id);
+    void drop_silent_clients();
     uint32_t assign_cam_id(const std::string& device_id);
 
     QTcpServer* server_ = nullptr;
@@ -162,9 +170,10 @@ private:
     int pref_gain_x10_ = 12;
     int pref_gate_x1000_ = 8;
 
+    int64_t last_heartbeat_ms_ = 0;
     uint32_t next_cam_id_ = 1;
     std::string director_pin_;
-    bool require_pin_ = false; // Instant zero-PIN auto-pairing on feat/browser-cam
+    bool require_pin_ = true;
 };
 
 } // namespace studiocam

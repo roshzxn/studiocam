@@ -10,6 +10,7 @@
 #include <QJsonDocument>
 #include <QMetaObject>
 #include <QRandomGenerator>
+#include <QThread>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <obs-module.h>
@@ -18,6 +19,9 @@
 namespace studiocam {
 
 namespace {
+
+constexpr int64_t CLIENT_TIMEOUT_MS = 8000; // clients answer our 2s ping
+constexpr qsizetype MAX_CONTROL_MSG = 1 << 20; // control traffic is small JSON
 
 QByteArray make_ws_frame(const QByteArray& payload) {
     QByteArray out;
@@ -98,6 +102,7 @@ bool CameraHub::start(uint16_t port) {
             resp["authRequired"] = true;
             beacon_sock_->writeDatagram(QJsonDocument(resp).toJson(QJsonDocument::Compact), QHostAddress::Broadcast, 47473);
         }
+        drop_silent_clients();
         // Periodic heartbeat ping so phones immediately detect dead OBS links (#9)
         QJsonObject hb;
         hb["type"] = "ping";
@@ -115,6 +120,28 @@ bool CameraHub::start(uint16_t port) {
     return true;
 }
 
+void CameraHub::drop_silent_clients() {
+    const int64_t now = QDateTime::currentMSecsSinceEpoch();
+    const bool obs_was_stalled = last_heartbeat_ms_ != 0 && now - last_heartbeat_ms_ > 4000;
+    last_heartbeat_ms_ = now;
+
+    std::vector<QTcpSocket*> dead_socks;
+    std::vector<VirtualCloseFn> dead_virtual;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& kv : conns_) {
+            ClientConn& c = kv.second;
+            if (obs_was_stalled) c.last_rx_ms = now; // OBS hung, not the phones; their data is still queued
+            if (now - c.last_rx_ms <= CLIENT_TIMEOUT_MS) continue;
+            blog(LOG_INFO, "[StudioCam] '%s' stopped responding, dropping it", c.device_id.c_str());
+            if (c.sock) dead_socks.push_back(c.sock);
+            else if (c.virtual_close) dead_virtual.push_back(c.virtual_close);
+        }
+    }
+    for (QTcpSocket* s : dead_socks) s->abort();
+    for (const auto& fn : dead_virtual) fn(true);
+}
+
 void CameraHub::stop() {
     if (beacon_timer_) {
         beacon_timer_->stop();
@@ -130,7 +157,6 @@ void CameraHub::stop() {
     // Close & delete client sockets BEFORE deleting server_ to prevent QObject child UAF (#13)
     std::vector<QTcpSocket*> socks;
     std::vector<VirtualCloseFn> vcloses;
-    std::vector<std::string> devs;
     {
         std::lock_guard<std::mutex> lk(mu_);
         for (auto& kv : conns_) {
@@ -140,7 +166,6 @@ void CameraHub::stop() {
         conns_.clear();
         sock_to_id_.clear();
         cameras_.clear();
-        for (auto& hkv : hidden_items_by_dev_) devs.push_back(hkv.first);
     }
     for (QTcpSocket* s : socks) {
         s->disconnect(this);
@@ -148,14 +173,12 @@ void CameraHub::stop() {
         delete s;
     }
     for (const auto& vc : vcloses) {
-        vc();
+        vc(true);
     }
     server_->close();
     delete server_;
     server_ = nullptr;
-    for (const auto& d : devs) {
-        release_hidden_items_for(d);
-    }
+    release_all_hidden_items();
 }
 
 void CameraHub::load_config() {
@@ -368,6 +391,7 @@ void CameraHub::onNewConnection() {
         ClientConn c;
         c.conn_id = cid;
         c.sock = sock;
+        c.last_rx_ms = QDateTime::currentMSecsSinceEpoch();
         conns_[cid] = std::move(c);
         sock_to_id_[sock] = cid;
     }
@@ -397,6 +421,7 @@ uint64_t CameraHub::add_virtual_client(const std::string& peer_ip, VirtualSendFn
     ClientConn c;
     c.conn_id = cid;
     c.virtual_peer_ip = peer_ip;
+    c.last_rx_ms = QDateTime::currentMSecsSinceEpoch();
     c.virtual_send = std::move(send_fn);
     c.virtual_close = std::move(close_fn);
     conns_[cid] = std::move(c);
@@ -409,11 +434,12 @@ void CameraHub::process_virtual_json(uint64_t conn_id, const QJsonObject& obj) {
         std::lock_guard<std::mutex> lk(mu_);
         auto it = conns_.find(conn_id);
         if (it != conns_.end()) {
+            it->second.last_rx_ms = QDateTime::currentMSecsSinceEpoch();
             handle_json_message(it->second, obj, close_after_unlock);
         }
     }
     for (const auto& fn : close_after_unlock) {
-        if (fn) fn();
+        if (fn) fn(false);
     }
 }
 
@@ -470,6 +496,7 @@ void CameraHub::onSocketReadyRead() {
         if (it == conns_.end()) return;
         ClientConn& c = it->second;
         c.rx_buf.append(incoming);
+        c.last_rx_ms = QDateTime::currentMSecsSinceEpoch();
 
         if (!c.is_websocket && !c.ws_handshake_done) {
             if (c.rx_buf.startsWith("GET ")) {
@@ -499,6 +526,10 @@ void CameraHub::onSocketReadyRead() {
                         plen = 0;
                         for (int i = 0; i < 8; ++i) plen = (plen << 8) | d[2 + i];
                         offset = 10;
+                    }
+                    if (plen > MAX_CONTROL_MSG) {
+                        close_this_sock = true;
+                        break;
                     }
                     qsizetype mask_len = masked ? 4 : 0;
                     if (c.rx_buf.size() < offset + mask_len + static_cast<qsizetype>(plen)) break;
@@ -545,6 +576,7 @@ void CameraHub::onSocketReadyRead() {
                 if (doc.isObject()) parsed_msgs.push_back(doc.object());
             }
         }
+        if (c.rx_buf.size() > MAX_CONTROL_MSG + 16) close_this_sock = true;
     }
 
     if (close_this_sock) {
@@ -560,7 +592,7 @@ void CameraHub::onSocketReadyRead() {
         }
     }
     for (const auto& fn : close_after_unlock) {
-        if (fn) fn();
+        if (fn) fn(false);
     }
 }
 
@@ -636,7 +668,7 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj, std::
             send_json_to(c, err);
             if (c.sock) {
                 QTcpSocket* s = c.sock;
-                close_after_unlock.push_back([s]() { if (s) s->close(); });
+                close_after_unlock.push_back([s](bool) { if (s) s->close(); });
             } else if (c.virtual_close) {
                 close_after_unlock.push_back(c.virtual_close);
             }
@@ -657,7 +689,7 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj, std::
                 if (it->second.sock) {
                     QTcpSocket* old_s = it->second.sock;
                     sock_to_id_.erase(old_s);
-                    close_after_unlock.push_back([old_s]() { if (old_s) old_s->close(); });
+                    close_after_unlock.push_back([old_s](bool) { if (old_s) old_s->close(); });
                 } else if (it->second.virtual_close) {
                     close_after_unlock.push_back(it->second.virtual_close);
                 }
@@ -872,6 +904,13 @@ void CameraHub::handle_json_message(ClientConn& c, const QJsonObject& obj, std::
     }
 }
 
+obs_source_t* CameraHub::editing_scene() {
+    if (obs_frontend_preview_program_mode_active()) {
+        if (obs_source_t* preview = obs_frontend_get_current_preview_scene()) return preview;
+    }
+    return obs_frontend_get_current_scene();
+}
+
 void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
     const QString action = obj.value("action").toString();
     const QString scene_name = obj.value("scene").toString();
@@ -936,7 +975,7 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
         const std::string dev_id = obj.value("deviceId").toString().toStdString();
         CameraRecord rec;
         if (!dev_id.empty() && find_camera_by_device(dev_id, rec)) {
-            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            obs_source_t* scene_src = editing_scene();
             obs_scene_t* scene = scene_src ? obs_scene_from_source(scene_src) : nullptr;
             if (scene) {
                 std::string desired = !rec.source_name.empty()
@@ -972,6 +1011,15 @@ void CameraHub::execute_obs_cmd(const QJsonObject& obj) {
             emit rosterUpdated();
         }
     }
+}
+
+void CameraHub::release_all_hidden_items() {
+    std::vector<std::string> devs;
+    {
+        std::lock_guard<std::mutex> lk(mu_);
+        for (auto& kv : hidden_items_by_dev_) devs.push_back(kv.first);
+    }
+    for (const auto& d : devs) release_hidden_items_for(d);
 }
 
 void CameraHub::release_hidden_items_for(const std::string& device_id) {
@@ -1293,6 +1341,13 @@ void CameraHub::send_tally_to_camera(ClientConn& c, const CameraRecord& rec, con
 }
 
 void CameraHub::push_tally_snapshot(const TallySnapshot& snap) {
+    if (QThread::currentThread() != thread()) {
+        // Sources call this from their network threads. Send the latest state, not a stale copy.
+        QMetaObject::invokeMethod(this, [this]() {
+            push_tally_snapshot(TallyEngine::instance().snapshot());
+        }, Qt::QueuedConnection);
+        return;
+    }
     std::lock_guard<std::mutex> lk(mu_);
     for (auto& kv : conns_) {
         if (kv.second.authenticated && kv.second.role == "camera") {

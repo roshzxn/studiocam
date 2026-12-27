@@ -22,6 +22,7 @@ enum class PacketType : uint8_t {
     MetaFace      = 4, // Normalized face bounding box (float x,y,w,h,conf)
     PreviewThumb  = 5, // Low-FPS JPEG thumbnail for Director cards
     KeepAlive     = 6,
+    DeviceId      = 7, // Phone's device id, sent first on every media connection
 };
 
 enum VideoCodecFlag : uint8_t {
