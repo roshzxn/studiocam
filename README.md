@@ -128,7 +128,13 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
 ### 4. Use Any Browser (Chrome / Safari) Without Installing an App (`feat/browser-cam`)
 Launch OBS Studio and look at **Browser URL** in **StudioCam Pro Console**:
 - **On the same OBS PC**: open `http://localhost:47474` in Chrome or Firefox (`Open` button in Dock).
-- **On iPhone Safari / Android Chrome / another PC**: open `https://<OBS_LAN_IP>:47475`, accept the auto-generated self-signed TLS cert once (`Advanced → Proceed / Visit Website`), enter your 6-digit **Pairing PIN** (the dock's QR code and `Copy` link fill it in), and click **`➕ Scene`** in OBS Dock.
+- **On iPhone Safari / Android Chrome / another PC**: scan the dock's **QR** code (or open `http://<OBS_LAN_IP>:47474` and enter the **Pairing PIN**), then click **`➕ Scene`** in OBS Dock.
+
+Browsers only allow the camera on HTTPS, so each new device needs a one-time setup. The page shows the steps:
+- **Android / computers**: accept the warning (`Advanced → Proceed`), or install the certificate to never see it again.
+- **iPhone**: install the certificate and switch it on under `Settings → General → About → Certificate Trust Settings`.
+
+The certificate is made on your PC and stays valid when its IP address changes.
 
 ---
 
