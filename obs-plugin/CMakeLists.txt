@@ -34,6 +34,11 @@ set(DEPS_INCLUDES
     /usr/include/x86_64-linux-gnu/qt6
     /usr/include/x86_64-linux-gnu/qt6/QtMultimedia
 )
+if(NOT SIMDE_INCLUDE_DIR AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|AMD64")
+    # Not installed: OBS only wants the SSE2 intrinsics from it, which x86 compilers ship anyway
+    file(WRITE "${CMAKE_BINARY_DIR}/simde-compat/simde/x86/sse2.h" "#include <emmintrin.h>\n")
+    set(SIMDE_INCLUDE_DIR "${CMAKE_BINARY_DIR}/simde-compat")
+endif()
 if(SIMDE_INCLUDE_DIR)
     list(PREPEND DEPS_INCLUDES "${SIMDE_INCLUDE_DIR}")
 endif()
@@ -75,6 +80,7 @@ add_library(studiocam-obs MODULE
     src/hub/tally_engine.cpp
     src/hub/camera_hub.cpp
     src/intercom/intercom_engine.cpp
+    src/browser/browser_cam_server.cpp
     src/ui/studiocam_dock.cpp
 )
 

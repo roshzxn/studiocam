@@ -24,12 +24,18 @@ final class StudioCamTransport: ObservableObject {
 
     private var mediaListener: NWListener?
     private var mediaConn: NWConnection?
+    private static let maxQueuedVideoBytes = 400_000
+    private let videoLock = NSLock()
+    private var queuedVideoBytes = 0
+    private var skipUntilKeyframe = false
     private var controlConn: NWConnection?
     private var intercomUdp: NWConnection?
     private var intercomUdpListener: NWListener?
     private var discoveryFd: Int32 = -1
     private var discoveryActive = false
-    private var seq: UInt32 = 0
+    // Random start, otherwise OBS drops our first packets after an app restart as duplicates
+    private var seq = UInt32.random(in: 0...UInt32.max)
+    private var myCamId: UInt32 = 1 // OBS assigns the real one in hello_ack
     private var deviceId: String = UIDevice.current.identifierForVendor?.uuidString ?? UUID().uuidString
     private var deviceName: String = UIDevice.current.name
     private var initialHeadsetConnected: Bool = false
@@ -170,6 +176,11 @@ final class StudioCamTransport: ObservableObject {
                 self?.mediaConn?.cancel()
                 self?.mediaConn = conn
                 conn.stateUpdateHandler = { state in
+                    if state == .ready, let self = self {
+                        // Say who we are, so OBS can link this stream (USB included) to our tally
+                        let hello = Self.packMediaFrameBytes(type: 7, flags: 0, ptsUs: 0, payload: Data(self.deviceId.utf8))
+                        conn.send(content: hello, completion: .contentProcessed { _ in })
+                    }
                     DispatchQueue.main.async {
                         self?.isMediaConnected = (state == .ready)
                         if state == .ready {
@@ -335,6 +346,8 @@ final class StudioCamTransport: ObservableObject {
                                 continue
                             } else if msgType == "pong" {
                                 continue
+                            } else if msgType == "hello_ack" {
+                                self.myCamId = UInt32(clamping: (obj["camId"] as? Int) ?? 1)
                             } else if msgType == "auth_error" {
                                 let reason = (obj["reason"] as? String) ?? "Invalid StudioCam PIN"
                                 DispatchQueue.main.async {
@@ -425,7 +438,22 @@ final class StudioCamTransport: ObservableObject {
         var flags: UInt8 = isHevc ? 0x02 : 0x01
         if isKeyframe { flags |= 0x10 }
         let frame = Self.packMediaFrameBytes(type: 1, flags: flags, ptsUs: ptsUs, payload: payload)
-        conn.send(content: frame, completion: .contentProcessed { _ in })
+
+        // On slow Wi-Fi drop frames instead of queueing them up, or the picture falls seconds behind
+        videoLock.lock()
+        if queuedVideoBytes > Self.maxQueuedVideoBytes { skipUntilKeyframe = true }
+        else if isKeyframe { skipUntilKeyframe = false }
+        let skip = skipUntilKeyframe
+        if !skip { queuedVideoBytes += frame.count }
+        videoLock.unlock()
+        if skip { return }
+
+        conn.send(content: frame, completion: .contentProcessed { [weak self] _ in
+            guard let self = self else { return }
+            self.videoLock.lock()
+            self.queuedVideoBytes -= frame.count
+            self.videoLock.unlock()
+        })
     }
 
     func sendFaceMeta(rect: CGRect, confidence: Float) {
@@ -452,7 +480,7 @@ final class StudioCamTransport: ObservableObject {
                 self.seq &+= 1
                 let pkt = Self.packIntercomPcmPacket(
                     pcm: chunk,
-                    srcCamId: 1,
+                    srcCamId: self.myCamId,
                     targetCamId: targetCamId,
                     seq: self.seq,
                     isDirector: isDirector

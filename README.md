@@ -99,12 +99,10 @@ studiocam/
   ```
 
 ```bash
-cd obs-plugin
-cmake -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build -j
-ctest --test-dir build --output-on-failure
-./install.sh
+./obs-plugin/install.sh   # builds and installs
 ```
+
+To update later: `git pull && ./obs-plugin/install.sh`, then restart OBS. Your settings and PIN are kept.
 
 Launch OBS Studio, open **Docks → StudioCam Pro Console**, copy the 6-digit **Pairing PIN**, pick your custom Director mic & headset in the Dock, and bind a push-to-talk key in **Settings → Hotkeys → StudioCam Push-to-Talk**.
 
@@ -127,6 +125,17 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
   cd ios-app && xcodegen generate && open StudioCam.xcodeproj
   ```
 
+### 4. Use Any Browser (Chrome / Safari) Without Installing an App (`feat/browser-cam`)
+Launch OBS Studio and look at **Browser URL** in **StudioCam Pro Console**:
+- **On the same OBS PC**: open `http://localhost:47474` in Chrome or Firefox (`Open` button in Dock).
+- **On iPhone Safari / Android Chrome / another PC**: scan the dock's **QR** code (or open `http://<OBS_LAN_IP>:47474` and enter the **Pairing PIN**), then click **`➕ Scene`** in OBS Dock.
+
+Browsers only allow the camera on HTTPS, so each new device needs a one-time setup. The page shows the steps:
+- **Android / computers**: accept the warning (`Advanced → Proceed`), or install the certificate to never see it again.
+- **iPhone**: install the certificate and switch it on under `Settings → General → About → Certificate Trust Settings`.
+
+The certificate is made on your PC and stays valid when its IP address changes.
+
 ---
 
 ## Network Ports & USB Transport
@@ -137,6 +146,7 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
 | **TCP / WS `47471`** | JSON / RFC-6455 | `hello`, `tally_state`, `roster_sync` (scenes + cameras), `cam_set`, `director_cue`, `cue_ack`, `obs_cmd` |
 | **UDP `47472`** | Binary (`'S','I'`) | Isolated 48 kHz mono Opus walkie-talkie intercom audio |
 | **UDP `47473`** | JSON Broadcast | Zero-config OBS LAN auto-discovery beacon (`STUDIOCAM_DISCOVER` / `hub_beacon`) |
+| **TCP `47474` / `47475`** | HTTP/WS & HTTPS/WSS | Built-in Browser Camera web UI (`localhost:47474`, `https://<LAN_IP>:47475`) for Chrome & Safari |
 | **USB** | `usbmuxd` / `adb` | Low-latency wired Android (`adb forward`) and iPhone (`libusbmuxd-2.0`) transport |
 
 ---

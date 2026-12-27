@@ -1,21 +1,25 @@
 #include "studiocam_dock.hpp"
+#include "../browser/browser_cam_server.hpp"
+#include "../browser/mini_qr.hpp"
 #include "../effects/studiocam_filter.hpp"
 #include "../hub/camera_hub.hpp"
 #include "../hub/tally_engine.hpp"
 #include "../intercom/intercom_engine.hpp"
 
-#include <QAbstractSocket>
 #include <QAudioDevice>
 #include <QClipboard>
+#include <QDesktopServices>
+#include <QDialog>
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QHostAddress>
 #include <QJsonObject>
 #include <QMediaDevices>
-#include <QNetworkInterface>
+#include <QPainter>
+#include <QPixmap>
 #include <QScrollArea>
 #include <QTimer>
+#include <QUrl>
 #include <obs.h>
 #include <obs-frontend-api.h>
 #include <algorithm>
@@ -43,21 +47,14 @@ QFrame* makeSectionCard(const QString& title, QWidget* parent, QVBoxLayout*& out
 } // namespace
 
 QString StudioCamDock::detectPrimaryLanIp() {
-    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
-        const auto flags = iface.flags();
-        if (!flags.testFlag(QNetworkInterface::IsUp) ||
-            !flags.testFlag(QNetworkInterface::IsRunning) ||
-            flags.testFlag(QNetworkInterface::IsLoopBack)) {
-            continue;
-        }
-        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
-            const QHostAddress addr = entry.ip();
-            if (addr.protocol() == QAbstractSocket::IPv4Protocol && !addr.isLoopback()) {
-                return addr.toString();
-            }
-        }
-    }
-    return "127.0.0.1";
+    const QStringList ips = BrowserCamServer::lan_ipv4s();
+    return ips.value(1, ips.first());
+}
+
+// Links carry the PIN after '#', so opening or scanning them needs no typing
+static QString pin_fragment() {
+    return "#pin=" + QString::fromUtf8(QUrl::toPercentEncoding(
+        QString::fromStdString(CameraHub::instance().director_pin())));
 }
 
 StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
@@ -156,7 +153,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
 
     // --- Section A: Connected Cameras & Security Pairing PIN ---
     QVBoxLayout* cam_sec_layout = nullptr;
-    auto* cam_sec = makeSectionCard("CONNECTED CAMERAS & PAIRING SECURITY (:47471 / :47473 + USB)", body, cam_sec_layout);
+    auto* cam_sec = makeSectionCard("CONNECTED CAMERAS & BROWSER HUB (:47474 / :47475)", body, cam_sec_layout);
 
     auto* pin_row = new QHBoxLayout();
     pin_row->setSpacing(5);
@@ -201,6 +198,109 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     pin_row->addWidget(pin_copy_btn);
     pin_row->addWidget(pin_regen_btn);
     cam_sec_layout->addLayout(pin_row);
+
+    auto showQrPopup = [this](const QString& title, const QString& path) {
+        if (!BrowserCamServer::instance().has_tls()) {
+            showAlert(AlertSeverity::Warning, "Phones need HTTPS for the camera, and it could not start. Is 'openssl' installed? See the OBS log.");
+            return;
+        }
+        const QString url = BrowserCamServer::instance().lan_url(path) + pin_fragment();
+        const QrMatrix qr = encode_qr_l(url.toStdString());
+        if (qr.size <= 0) {
+            showAlert(AlertSeverity::Warning, "Could not encode QR for URL: " + url);
+            return;
+        }
+        auto* dlg = new QDialog(this);
+        dlg->setAttribute(Qt::WA_DeleteOnClose);
+        dlg->setWindowTitle(title);
+        dlg->setStyleSheet("background: #0B101B; color: #F8FAFC;");
+        auto* v = new QVBoxLayout(dlg);
+        v->setContentsMargins(16, 16, 16, 16);
+        v->setSpacing(10);
+
+        const int scale = 7;
+        const int quiet = 3;
+        const int px = (qr.size + quiet * 2) * scale;
+        QPixmap pm(px, px);
+        pm.fill(Qt::white);
+        QPainter p(&pm);
+        p.setPen(Qt::NoPen);
+        p.setBrush(Qt::black);
+        for (int y = 0; y < qr.size; ++y) {
+            for (int x = 0; x < qr.size; ++x) {
+                if (qr.get(x, y)) p.drawRect((x + quiet) * scale, (y + quiet) * scale, scale, scale);
+            }
+        }
+        auto* img_lbl = new QLabel(dlg);
+        img_lbl->setPixmap(pm);
+        img_lbl->setAlignment(Qt::AlignCenter);
+        auto* url_lbl = new QLabel(QString("%1\n\nThe page shows the one-time setup for new phones.").arg(url), dlg);
+        url_lbl->setWordWrap(true);
+        url_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+        url_lbl->setStyleSheet("color: #38BDF8; font-family: monospace; font-size: 11px;");
+        v->addWidget(img_lbl);
+        v->addWidget(url_lbl);
+        dlg->show();
+    };
+
+    auto* web_row = new QHBoxLayout();
+    web_row->setSpacing(5);
+    const QString web_url = BrowserCamServer::instance().lan_url("");
+    browser_url_lbl_ = new QLabel(QString("📷 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
+    browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
+    browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
+
+    auto* web_copy_btn = new QPushButton("Copy", cam_sec);
+    web_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(web_copy_btn, &QPushButton::clicked, this, [this]() {
+        const QString u = BrowserCamServer::instance().lan_url();
+        if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
+        showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
+    });
+    auto* web_open_btn = new QPushButton("Open Cam", cam_sec);
+    web_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(web_open_btn, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/").arg(BrowserCamServer::instance().http_port()) + pin_fragment()));
+    });
+    auto* web_qr_btn = new QPushButton("📱 QR", cam_sec);
+    web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
+    web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
+    connect(web_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
+        showQrPopup("Scan to Open Browser Camera", "/");
+    });
+    web_row->addWidget(browser_url_lbl_, 1);
+    web_row->addWidget(web_copy_btn);
+    web_row->addWidget(web_open_btn);
+    web_row->addWidget(web_qr_btn);
+    cam_sec_layout->addLayout(web_row);
+
+    auto* ctrl_row = new QHBoxLayout();
+    ctrl_row->setSpacing(5);
+    auto* ctrl_lbl = new QLabel(QString("🎛 Controller: http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()), cam_sec);
+    ctrl_lbl->setStyleSheet("color: #A7F3D0; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
+    ctrl_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    auto* ctrl_copy_btn = new QPushButton("Copy", cam_sec);
+    ctrl_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(ctrl_copy_btn, &QPushButton::clicked, this, [this]() {
+        const QString u = BrowserCamServer::instance().lan_url("/controller");
+        if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
+        showAlert(AlertSeverity::Info, QString("Copied Browser Controller URL: %1").arg(u));
+    });
+    auto* ctrl_open_btn = new QPushButton("Open Ctrl", cam_sec);
+    ctrl_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #065F46; border-color: #10B981;");
+    connect(ctrl_open_btn, &QPushButton::clicked, this, []() {
+        QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()) + pin_fragment()));
+    });
+    auto* ctrl_qr_btn = new QPushButton("📱 QR", cam_sec);
+    ctrl_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    connect(ctrl_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
+        showQrPopup("Scan to Open Browser Controller", "/controller");
+    });
+    ctrl_row->addWidget(ctrl_lbl, 1);
+    ctrl_row->addWidget(ctrl_copy_btn);
+    ctrl_row->addWidget(ctrl_open_btn);
+    ctrl_row->addWidget(ctrl_qr_btn);
+    cam_sec_layout->addLayout(ctrl_row);
 
     cards_layout_ = new QVBoxLayout();
     cards_layout_->setSpacing(6);
@@ -624,9 +724,12 @@ void StudioCamDock::rebuildCameraCards() {
     ).arg(cams.empty() ? "#1E293B" : "#065F46", cams.empty() ? "#94A3B8" : "#6EE7B7"));
 
     if (cams.empty()) {
+        const QString lan = detectPrimaryLanIp();
         auto* empty = new QLabel(
-            QString("No cameras connected yet.\nOpen StudioCam on Android or iPhone — auto-discovery is active on UDP :47473 (Hub LAN %1:47471).")
-                .arg(detectPrimaryLanIp()),
+            QString("No cameras connected yet.\n• Mobile App: auto-discovery active on UDP :47473 (Hub LAN %1:47471)\n• Browser (Chrome/Safari): open http://localhost:%2 here, or %3 on another device")
+                .arg(lan)
+                .arg(BrowserCamServer::instance().http_port())
+                .arg(BrowserCamServer::instance().lan_url("")),
             this);
         empty->setWordWrap(true);
         empty->setStyleSheet("color: #64748B; padding: 10px; background: #0A0D14; border: 1px dashed #242E42; border-radius: 6px;");
@@ -684,7 +787,7 @@ void StudioCamDock::rebuildCameraCards() {
         const std::string cam_ip = c.peer_ip;
         const std::string cam_src_name = c.source_name;
         connect(add_btn, &QPushButton::clicked, this, [this, dev_id, cid, cam_name, cam_ip, cam_src_name]() {
-            obs_source_t* scene_src = obs_frontend_get_current_scene();
+            obs_source_t* scene_src = CameraHub::editing_scene();
             if (!scene_src) {
                 showAlert(AlertSeverity::Warning, "No active OBS scene selected.");
                 return;
@@ -786,7 +889,12 @@ void StudioCamDock::rebuildCameraCards() {
 }
 
 void StudioCamDock::refreshRoster() {
-    host_badge_->setText(QString("LAN %1:47471").arg(detectPrimaryLanIp()));
+    const QString lan = detectPrimaryLanIp();
+    host_badge_->setText(QString("LAN %1:47471").arg(lan));
+    if (browser_url_lbl_) {
+        const QString web_url = BrowserCamServer::instance().lan_url("");
+        browser_url_lbl_->setText(QString("🌐 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
+    }
     const auto cams = CameraHub::instance().cameras();
     const auto snap = TallyEngine::instance().snapshot();
 
@@ -1023,7 +1131,7 @@ void StudioCamDock::onAddToSceneClicked() {
         showAlert(AlertSeverity::Warning, "Select a connected camera first.");
         return;
     }
-    obs_source_t* scene_src = obs_frontend_get_current_scene();
+    obs_source_t* scene_src = CameraHub::editing_scene();
     if (!scene_src) return;
     obs_scene_t* scene = obs_scene_from_source(scene_src);
     if (scene) {

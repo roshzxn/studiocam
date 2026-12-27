@@ -58,10 +58,11 @@ private:
     QPushButton* alert_dismiss_btn_ = nullptr;
 
     // Camera roster
-    QLineEdit* pin_edit_ = nullptr;
+    QLabel* browser_url_lbl_ = nullptr;
     QVBoxLayout* cards_layout_ = nullptr;
     QPushButton* add_scene_btn_ = nullptr;
     QPushButton* ping_alert_btn_ = nullptr;
+    QLineEdit* pin_edit_ = nullptr;
 
     // Built-in OBS Intercom & Visual Cues
     QComboBox* mic_combo_ = nullptr;

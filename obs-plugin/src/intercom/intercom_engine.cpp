@@ -2,6 +2,9 @@
 #include "../hub/camera_hub.hpp"
 #include "../../../shared-protocol/include/studiocam_proto.h"
 #include <QMediaDevices>
+#include <QMetaObject>
+#include <QRandomGenerator>
+#include <QThread>
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -22,6 +25,7 @@ IntercomEngine& IntercomEngine::instance() {
 bool IntercomEngine::start(uint16_t udp_port) {
     if (udp_) return true;
     udp_port_ = udp_port;
+    seq_.store(QRandomGenerator::global()->generate()); // phones may still remember our last run's numbers
 
     int err = 0;
     enc_ = opus_encoder_create(SAMPLE_RATE, CHANNELS, OPUS_APPLICATION_VOIP, &err);
@@ -81,6 +85,11 @@ void IntercomEngine::set_usb_relay(UsbIntercomRelayFn relay_fn) {
     usb_relay_ = std::move(relay_fn);
 }
 
+void IntercomEngine::set_browser_relay(UsbIntercomRelayFn relay_fn) {
+    std::lock_guard<std::mutex> lk(mu_);
+    browser_relay_ = std::move(relay_fn);
+}
+
 void IntercomEngine::set_input_device(const QAudioDevice& dev) {
     bool was_active = ptt_active_.load();
     if (was_active) set_ptt_active(false);
@@ -105,9 +114,51 @@ void IntercomEngine::set_output_device(const QAudioDevice& dev) {
     if (!out_dev_.isFormatSupported(fmt)) {
         fmt = out_dev_.preferredFormat();
     }
+    active_out_fmt_ = fmt;
     audio_sink_ = new QAudioSink(out_dev_, fmt, this);
-    audio_sink_->setBufferSize(FRAME_BYTES * 8);
+    audio_sink_->setBufferSize(std::max(FRAME_BYTES * 8, fmt.bytesForDuration(80000)));
     spk_io_ = audio_sink_->start();
+}
+
+void IntercomEngine::write_pcm16_to_sink(const int16_t* pcm, int sample_count) {
+    if (!spk_io_ || !pcm || sample_count <= 0) return;
+    const int out_rate = std::max(8000, active_out_fmt_.sampleRate());
+    const int out_ch = std::max(1, active_out_fmt_.channelCount());
+    const auto out_fmt = active_out_fmt_.sampleFormat();
+
+    // Fast path when sink matches 48kHz mono Int16 directly
+    if (out_rate == SAMPLE_RATE && out_ch == 1 && out_fmt == QAudioFormat::Int16) {
+        spk_io_->write(reinterpret_cast<const char*>(pcm), sample_count * static_cast<int>(sizeof(int16_t)));
+        return;
+    }
+
+    const int out_frames = std::max(1, static_cast<int>(
+        (static_cast<int64_t>(sample_count) * out_rate + SAMPLE_RATE / 2) / SAMPLE_RATE));
+    const int bps = std::max(2, active_out_fmt_.bytesPerSample());
+    QByteArray buf(out_frames * out_ch * bps, 0);
+    uint8_t* dst = reinterpret_cast<uint8_t*>(buf.data());
+
+    for (int i = 0; i < out_frames; ++i) {
+        const double src_pos = (static_cast<double>(i) * SAMPLE_RATE) / static_cast<double>(out_rate);
+        const int idx0 = std::min(sample_count - 1, static_cast<int>(src_pos));
+        const int idx1 = std::min(sample_count - 1, idx0 + 1);
+        const double frac = src_pos - idx0;
+        const float sample = static_cast<float>(
+            ((1.0 - frac) * pcm[idx0] + frac * pcm[idx1]) / 32768.0);
+        for (int c = 0; c < out_ch; ++c) {
+            uint8_t* sp = dst + (i * out_ch + c) * bps;
+            if (out_fmt == QAudioFormat::Float) {
+                std::memcpy(sp, &sample, sizeof(float));
+            } else if (out_fmt == QAudioFormat::Int16) {
+                const int16_t s16 = static_cast<int16_t>(std::clamp(sample * 32767.0f, -32768.0f, 32767.0f));
+                std::memcpy(sp, &s16, sizeof(int16_t));
+            } else if (out_fmt == QAudioFormat::Int32) {
+                const int32_t s32 = static_cast<int32_t>(std::clamp(sample, -1.0f, 1.0f) * 2147483647.0);
+                std::memcpy(sp, &s32, sizeof(int32_t));
+            }
+        }
+    }
+    spk_io_->write(buf);
 }
 
 void IntercomEngine::set_target_cam_id(uint32_t cam_id) {
@@ -248,6 +299,16 @@ void IntercomEngine::onUdpReadyRead() {
 }
 
 void IntercomEngine::handle_incoming_packet(const uint8_t* data, size_t len, const QHostAddress& sender, uint16_t sender_port) {
+    if (QThread::currentThread() != thread()) {
+        // USB phones deliver talkback on the source's network thread
+        const QByteArray copy(reinterpret_cast<const char*>(data), static_cast<qsizetype>(len));
+        QMetaObject::invokeMethod(this, [this, copy, sender, sender_port]() {
+            handle_incoming_packet(reinterpret_cast<const uint8_t*>(copy.constData()),
+                                   static_cast<size_t>(copy.size()), sender, sender_port);
+        }, Qt::QueuedConnection);
+        return;
+    }
+
     IntercomUdpHeader hdr{};
     if (!decode_intercom_header(data, len, hdr)) return;
 
@@ -280,8 +341,11 @@ void IntercomEngine::handle_incoming_packet(const uint8_t* data, size_t len, con
         }
 
         if ((hdr.flags & 0x08) != 0) {
-            if (spk_io_) {
-                spk_io_->write(reinterpret_cast<const char*>(data + sizeof(IntercomUdpHeader)), hdr.opus_len);
+            const int n_samples = static_cast<int>(hdr.opus_len / sizeof(int16_t));
+            if (n_samples > 0 && sizeof(IntercomUdpHeader) + hdr.opus_len <= len) {
+                std::vector<int16_t> aligned_pcm(static_cast<size_t>(n_samples));
+                std::memcpy(aligned_pcm.data(), data + sizeof(IntercomUdpHeader), hdr.opus_len);
+                write_pcm16_to_sink(aligned_pcm.data(), n_samples);
                 emit rxActivityChanged(true, hdr.src_cam_id);
             }
         } else {
@@ -323,7 +387,7 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
         }
     }
 
-    // 1. Send over TCP media relay (works even if UDP 47472 is blocked by router/firewall!)
+    // 1. Send over TCP media relay & Browser WebSocket relay (works without UDP 47472!)
     {
         std::lock_guard<std::mutex> lk(mu_);
         if (usb_relay_) {
@@ -333,6 +397,15 @@ void IntercomEngine::route_packet_to_targets(const uint8_t* raw_pkt, size_t len,
                 }
             } else {
                 usb_relay_(target_cam_id, raw_pkt, len);
+            }
+        }
+        if (browser_relay_) {
+            if (!android_pkts.empty()) {
+                for (const auto& ap : android_pkts) {
+                    browser_relay_(target_cam_id, ap.data(), ap.size());
+                }
+            } else {
+                browser_relay_(target_cam_id, raw_pkt, len);
             }
         }
     }
@@ -365,7 +438,7 @@ void IntercomEngine::decode_and_play_local(const uint8_t* opus_data, uint16_t op
     int16_t pcm[FRAME_SAMPLES];
     int decoded = opus_decode(dec_, opus_data, opus_len, pcm, FRAME_SAMPLES, 0);
     if (decoded > 0) {
-        spk_io_->write(reinterpret_cast<const char*>(pcm), decoded * static_cast<int>(sizeof(int16_t)));
+        write_pcm16_to_sink(pcm, decoded);
         emit rxActivityChanged(true, src_cam_id);
     }
 }
