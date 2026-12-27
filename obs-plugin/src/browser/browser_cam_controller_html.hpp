@@ -268,6 +268,8 @@ inline const char* studiocam_browser_controller_html() {
   let pairingPin = localStorage.getItem('sc_pin') || '';
   let pinRejected = false;
   let lastRxMs = 0;
+  let linkOpened = false;
+  let linkFails = 0;
   let roster = { scenes: [], cameras: [], programScene: '', previewScene: '', studioMode: false, streaming: false, recording: false };
   let selectedDeviceId = 'ALL';
   let tapDirectLive = false;
@@ -315,6 +317,7 @@ inline const char* studiocam_browser_controller_html() {
 
     ws.onopen = () => {
       lastRxMs = Date.now();
+      linkOpened = true;
       ws.send(JSON.stringify({
         type: 'hello',
         role: 'director',
@@ -355,6 +358,10 @@ inline const char* studiocam_browser_controller_html() {
     ws.onclose = () => {
       document.getElementById('wsBadge').className = 'pill warn';
       document.getElementById('wsBadge').textContent = '⚠ RECONNECTING';
+      // The page loaded but its WebSocket never opens: the certificate is not trusted yet
+      if (!linkOpened && ++linkFails === 2 && location.protocol === 'https:') {
+        location.href = 'http://' + location.hostname + ':47474/controller?setup#pin=' + encodeURIComponent(pairingPin);
+      }
       setTimeout(() => { if (!pinRejected && (!ws || ws.readyState > 1)) connectWs(); }, 1500);
     };
   }

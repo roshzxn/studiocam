@@ -1,6 +1,7 @@
 #include "browser_cam_server.hpp"
 #include "browser_cam_html.hpp"
 #include "browser_cam_controller_html.hpp"
+#include "browser_cam_setup_html.hpp"
 #include "../hub/camera_hub.hpp"
 #include "../intercom/intercom_engine.hpp"
 #include "../source/studiocam_source.hpp"
@@ -8,6 +9,7 @@
 
 #include <QAbstractSocket>
 #include <QCryptographicHash>
+#include <QDateTime>
 #include <QDir>
 #include <QFile>
 #include <QFileInfo>
@@ -18,12 +20,18 @@
 #include <QNetworkInterface>
 #include <QPointer>
 #include <QProcess>
+#include <QRandomGenerator>
+#include <QRegularExpression>
 #include <QSslSocket>
+#include <QSysInfo>
+#include <QTimer>
 #include <QUrl>
 #include <obs.h>
 #include <obs-module.h>
 #include <util/bmem.h>
 #include <util/platform.h>
+#include <algorithm>
+#include <cstring>
 
 namespace studiocam {
 
@@ -77,74 +85,124 @@ BrowserCamServer& BrowserCamServer::instance() {
     return inst;
 }
 
+// Our own small certificate authority, made once per PC and kept. A phone that installs it
+// trusts this PC for good, even after the PC gets a new IP: only the server certificate changes.
 bool BrowserCamServer::ensure_tls_cert() {
-    char* raw_cert = obs_module_config_path("studiocam_cert.pem");
-    char* raw_key = obs_module_config_path("studiocam_key.pem");
-    char* raw_cnf = obs_module_config_path("studiocam_openssl.cnf");
-    char* raw_ips = obs_module_config_path("studiocam_cert_ips.txt");
-    if (!raw_cert || !raw_key || !raw_cnf || !raw_ips) {
-        if (raw_cert) bfree(raw_cert);
-        if (raw_key) bfree(raw_key);
-        if (raw_cnf) bfree(raw_cnf);
-        if (raw_ips) bfree(raw_ips);
-        return false;
-    }
-    QString cert_path = QString::fromUtf8(raw_cert);
-    QString key_path = QString::fromUtf8(raw_key);
-    QString cnf_path = QString::fromUtf8(raw_cnf);
-    QString ips_path = QString::fromUtf8(raw_ips);
-    bfree(raw_cert); bfree(raw_key); bfree(raw_cnf); bfree(raw_ips);
+    auto config_path = [](const char* name) {
+        char* raw = obs_module_config_path(name);
+        const QString path = QString::fromUtf8(raw ? raw : "");
+        bfree(raw);
+        return path;
+    };
+    const QString ca_path = config_path("studiocam_ca.pem");
+    const QString ca_key_path = config_path("studiocam_ca_key.pem");
+    const QString cert_path = config_path("studiocam_server.pem");
+    const QString key_path = config_path("studiocam_server_key.pem");
+    const QString csr_path = config_path("studiocam_server.csr");
+    const QString cnf_path = config_path("studiocam_openssl.cnf");
+    if (ca_path.isEmpty()) return false;
+    QDir().mkpath(QFileInfo(ca_path).absolutePath());
 
-    QDir().mkpath(QFileInfo(cert_path).absolutePath());
+    auto openssl = [](const QStringList& args) {
+        QProcess p;
+        p.start("openssl", args);
+        const bool ok = p.waitForFinished(20000) && p.exitStatus() == QProcess::NormalExit && p.exitCode() == 0;
+        if (!ok) {
+            blog(LOG_WARNING, "[StudioCam] openssl %s failed: %s", args.value(0).toUtf8().constData(),
+                 (p.error() == QProcess::FailedToStart ? QByteArray("is the 'openssl' command installed?")
+                                                       : p.readAllStandardError().trimmed()).constData());
+        }
+        return ok;
+    };
+    auto load_cert = [](const QString& path) {
+        const auto certs = QSslCertificate::fromPath(path, QSsl::Pem);
+        return certs.isEmpty() ? QSslCertificate() : certs.first();
+    };
 
-    QStringList san_ips{"127.0.0.1"};
-    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
-        if (!iface.flags().testFlag(QNetworkInterface::IsUp)) continue;
-        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
-            const QHostAddress addr = entry.ip();
-            if (addr.protocol() == QAbstractSocket::IPv4Protocol) {
-                QString ip = addr.toString();
-                if (!san_ips.contains(ip)) san_ips.append(ip);
+    QString host = QSysInfo::machineHostName().section('.', 0, 0);
+    host.remove(QRegularExpression("[^A-Za-z0-9-]"));
+    if (host.isEmpty()) host = "obs-pc";
+
+    ca_cert_ = load_cert(ca_path);
+    const bool new_ca = ca_cert_.isNull() || !QFile::exists(ca_key_path) ||
+                        ca_cert_.expiryDate() < QDateTime::currentDateTime().addDays(60);
+    QStringList ips = lan_ipv4s();
+    cert_ = load_cert(cert_path);
+    const QStringList covered = cert_.subjectAlternativeNames().values(QSsl::IpAddressEntry);
+    const bool ips_covered = std::all_of(ips.begin(), ips.end(), [&](const QString& ip) { return covered.contains(ip); });
+    const bool new_cert = new_ca || cert_.isNull() || !ips_covered || !QFile::exists(key_path) ||
+                          cert_.expiryDate() < QDateTime::currentDateTime().addDays(30);
+
+    if (new_cert) {
+        // Keep the addresses we already had, so moving between networks doesn't bring warnings back
+        if (!new_ca) {
+            for (const QString& ip : covered) {
+                if (ips.size() < 24 && !ips.contains(ip)) ips.append(ip);
             }
         }
-    }
-    const QString sig = san_ips.join(",");
-    QString prev_sig;
-    {
-        QFile rf(ips_path);
-        if (rf.open(QIODevice::ReadOnly)) prev_sig = QString::fromUtf8(rf.readAll());
-    }
-
-    if (!QFile::exists(cert_path) || !QFile::exists(key_path) || prev_sig != sig) {
-        QString cnf = "[req]\ndistinguished_name=dn\nx509_extensions=v3_req\nprompt=no\n[dn]\nCN=StudioCam Local\n[v3_req]\nkeyUsage=digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\nsubjectAltName=@alt_names\n[alt_names]\nDNS.1=localhost\n";
-        for (int i = 0; i < san_ips.size(); ++i) {
-            cnf += QString("IP.%1=%2\n").arg(i + 1).arg(san_ips[i]);
-        }
+        // The CA may only sign names of this PC, never real websites
+        QString cnf = QString(
+            "[req]\ndistinguished_name=dn\nprompt=no\n[dn]\nCN=StudioCam %1\n"
+            "[ca]\nbasicConstraints=critical,CA:TRUE,pathlen:0\nkeyUsage=critical,keyCertSign,cRLSign\nsubjectKeyIdentifier=hash\n"
+            "nameConstraints=permitted;DNS:localhost,permitted;DNS:local,permitted;DNS:%1\n"
+            "[server]\nbasicConstraints=CA:FALSE\nkeyUsage=critical,digitalSignature,keyEncipherment\nextendedKeyUsage=serverAuth\n"
+            "subjectKeyIdentifier=hash\nauthorityKeyIdentifier=keyid\nsubjectAltName=@names\n"
+            "[names]\nDNS.1=localhost\nDNS.2=%1\nDNS.3=%1.local\n").arg(host);
+        for (int i = 0; i < ips.size(); ++i) cnf += QString("IP.%1=%2\n").arg(i + 1).arg(ips[i]);
         QFile cf(cnf_path);
-        if (cf.open(QIODevice::WriteOnly | QIODevice::Truncate)) {
-            cf.write(cnf.toUtf8());
-            cf.close();
-        }
-        int rc = QProcess::execute("openssl", {
-            "req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "365", "-nodes",
-            "-keyout", key_path, "-out", cert_path, "-extensions", "v3_req", "-config", cnf_path
-        });
-        if (rc == 0) {
-            QFile wf(ips_path);
-            if (wf.open(QIODevice::WriteOnly | QIODevice::Truncate)) wf.write(sig.toUtf8());
-        } else {
-            blog(LOG_WARNING, "[StudioCam] openssl self-signed cert generation failed (rc=%d)", rc);
-        }
+        if (!cf.open(QIODevice::WriteOnly | QIODevice::Truncate)) return false;
+        cf.write(cnf.toUtf8());
+        cf.close();
+
+        auto serial = [] { return QString::number(QRandomGenerator::system()->generate64() >> 1); };
+        if (new_ca && !openssl({"req", "-x509", "-newkey", "rsa:2048", "-sha256", "-days", "3650", "-nodes", "-set_serial", serial(),
+                                "-keyout", ca_key_path, "-out", ca_path, "-extensions", "ca", "-config", cnf_path})) return false;
+        if (!QFile::exists(key_path) && !openssl({"genrsa", "-out", key_path, "2048"})) return false;
+        // iPhones refuse server certificates that are valid for more than 825 days
+        if (!openssl({"req", "-new", "-key", key_path, "-out", csr_path, "-config", cnf_path}) ||
+            !openssl({"x509", "-req", "-in", csr_path, "-CA", ca_path, "-CAkey", ca_key_path, "-set_serial", serial(),
+                      "-days", "800", "-sha256", "-extfile", cnf_path, "-extensions", "server", "-out", cert_path})) return false;
+        for (const QString& k : {ca_key_path, key_path}) QFile::setPermissions(k, QFileDevice::ReadOwner | QFileDevice::WriteOwner);
+        QFile::remove(csr_path);
+        QFile::remove(cnf_path);
+        ca_cert_ = load_cert(ca_path);
+        cert_ = load_cert(cert_path);
+        blog(LOG_INFO, "[StudioCam] New server certificate for %s", ips.join(", ").toUtf8().constData());
     }
 
-    auto certs = QSslCertificate::fromPath(cert_path, QSsl::Pem);
     QFile kf(key_path);
-    if (!certs.isEmpty() && kf.open(QIODevice::ReadOnly)) {
-        key_ = QSslKey(kf.readAll(), QSsl::Rsa, QSsl::Pem);
-        cert_ = certs.first();
-        return !cert_.isNull() && !key_.isNull();
+    if (kf.open(QIODevice::ReadOnly)) key_ = QSslKey(kf.readAll(), QSsl::Rsa, QSsl::Pem);
+    return !ca_cert_.isNull() && !cert_.isNull() && !key_.isNull();
+}
+
+QSslConfiguration BrowserCamServer::tls_config() const {
+    QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
+    cfg.setLocalCertificateChain({cert_, ca_cert_});
+    cfg.setPrivateKey(key_);
+    cfg.setPeerVerifyMode(QSslSocket::VerifyNone);
+    return cfg;
+}
+
+QStringList BrowserCamServer::lan_ipv4s() {
+    static const QRegularExpression virtual_iface("^(docker|br-|veth|virbr|vmnet|vboxnet|podman|cni)");
+    QStringList ips{"127.0.0.1"};
+    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!flags.testFlag(QNetworkInterface::IsUp) || !flags.testFlag(QNetworkInterface::IsRunning) ||
+            flags.testFlag(QNetworkInterface::IsLoopBack) || virtual_iface.match(iface.name()).hasMatch()) continue;
+        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
+            const QString ip = entry.ip().toString();
+            if (entry.ip().protocol() == QAbstractSocket::IPv4Protocol && !ips.contains(ip)) ips.append(ip);
+        }
     }
-    return false;
+    return ips;
+}
+
+QString BrowserCamServer::lan_url(const QString& path) const {
+    const QStringList ips = lan_ipv4s();
+    if (!tls_ready_ || ips.size() < 2) return QString("http://localhost:%1%2").arg(http_port_).arg(path);
+    // Plain http on purpose: that page checks the certificate and then moves on to https
+    return QString("http://%1:%2%3").arg(ips[1]).arg(http_port_).arg(path);
 }
 
 bool BrowserCamServer::start(uint16_t http_port, uint16_t https_port) {
@@ -162,21 +220,26 @@ bool BrowserCamServer::start(uint16_t http_port, uint16_t https_port) {
     }
 
     if (QSslSocket::supportsSsl() && ensure_tls_cert()) {
-        QSslConfiguration cfg = QSslConfiguration::defaultConfiguration();
-        cfg.setLocalCertificate(cert_);
-        cfg.setPrivateKey(key_);
-        cfg.setPeerVerifyMode(QSslSocket::VerifyNone);
-        https_srv_ = new SslServer(cfg, this);
+        https_srv_ = new SslServer(tls_config(), this);
         connect(https_srv_, &QTcpServer::newConnection, this, &BrowserCamServer::onNewHttpsConnection);
         if (https_srv_->listen(QHostAddress::Any, https_port_)) {
             tls_ready_ = true;
             blog(LOG_INFO, "[StudioCam] Browser Camera HTTPS/WSS listening on https://0.0.0.0:%u", https_port_);
+            // The PC may join another network while OBS is open
+            auto* ip_check = new QTimer(https_srv_);
+            connect(ip_check, &QTimer::timeout, this, [this, last = lan_ipv4s()]() mutable {
+                const QStringList now = lan_ipv4s();
+                if (now == last) return;
+                last = now;
+                if (ensure_tls_cert()) https_srv_->set_config(tls_config());
+            });
+            ip_check->start(5000);
         } else {
             blog(LOG_WARNING, "[StudioCam] Browser HTTPS bind :%u failed: %s",
                  https_port_, https_srv_->errorString().toUtf8().constData());
         }
     } else {
-        blog(LOG_WARNING, "[StudioCam] Qt TLS/OpenSSL unavailable; LAN HTTPS disabled (localhost HTTP active)");
+        blog(LOG_WARNING, "[StudioCam] No HTTPS, so browsers on other devices cannot use their camera (localhost still works)");
     }
     return true;
 }
@@ -357,7 +420,7 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
         const QByteArray body = QString("{\"ok\":true,\"httpPort\":%1,\"httpsPort\":%2,\"tls\":%3}")
             .arg(http_port_).arg(https_port_).arg(tls_ready_ ? "true" : "false").toUtf8();
         const QByteArray resp =
-            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nCache-Control: no-store\r\nContent-Length: " +
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nAccess-Control-Allow-Origin: *\r\nCache-Control: no-store\r\nContent-Length: " +
             QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body;
         s.sock->write(resp);
         s.sock->flush();
@@ -396,14 +459,29 @@ void BrowserCamServer::handle_http_or_upgrade(Session& s, bool& close_conn) {
         return;
     }
 
-    if (req_line.startsWith("GET /cert.pem ")) {
-        QByteArray pem;
-        if (!cert_.isNull()) pem = cert_.toPem();
-        const QByteArray resp = pem.isEmpty()
+    // .crt opens the install dialog on phones, .pem is for computers
+    const bool want_crt = req_line.startsWith("GET /studiocam.crt ");
+    if (want_crt || req_line.startsWith("GET /cert.pem ")) {
+        const QByteArray body = ca_cert_.isNull() ? QByteArray() : (want_crt ? ca_cert_.toDer() : ca_cert_.toPem());
+        const QByteArray resp = body.isEmpty()
             ? QByteArray("HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
-            : ("HTTP/1.1 200 OK\r\nContent-Type: application/x-pem-file\r\nContent-Disposition: attachment; filename=\"studiocam-local.pem\"\r\nContent-Length: " +
-               QByteArray::number(pem.size()) + "\r\nConnection: close\r\n\r\n" + pem);
+            : ("HTTP/1.1 200 OK\r\nContent-Type: " + QByteArray(want_crt ? "application/x-x509-ca-cert" : "application/x-pem-file") +
+               "\r\nContent-Disposition: attachment; filename=\"" + (want_crt ? "studiocam.crt" : "studiocam-ca.pem") +
+               "\"\r\nCache-Control: no-store\r\nContent-Length: " + QByteArray::number(body.size()) + "\r\nConnection: close\r\n\r\n" + body);
         s.sock->write(resp);
+        s.sock->flush();
+        close_conn = true;
+        return;
+    }
+
+    // Browsers only allow the camera on https (or on this PC itself), so other devices
+    // that arrive on plain http get the page that takes them there
+    const QString host_name = QUrl("http://" + host).host();
+    const bool this_pc = host_name == "localhost" || host_name.startsWith("127.");
+    if (!s.is_tls && tls_ready_ && !this_pc) {
+        const QByteArray html = QByteArray(studiocam_browser_setup_html()).replace("__HTTPS_PORT__", QByteArray::number(https_port_));
+        s.sock->write("HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nContent-Length: " +
+                      QByteArray::number(html.size()) + "\r\nConnection: close\r\n\r\n" + html);
         s.sock->flush();
         close_conn = true;
         return;

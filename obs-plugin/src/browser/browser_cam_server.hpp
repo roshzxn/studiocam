@@ -4,6 +4,8 @@
 #include <QSslCertificate>
 #include <QSslConfiguration>
 #include <QSslKey>
+#include <QString>
+#include <QStringList>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <cstdint>
@@ -23,6 +25,9 @@ public:
     uint16_t http_port() const { return http_port_; }
     uint16_t https_port() const { return https_port_; }
     bool has_tls() const { return tls_ready_; }
+    // Address to open on another device. Falls back to localhost without TLS or network.
+    QString lan_url(const QString& path = "/") const;
+    static QStringList lan_ipv4s(); // 127.0.0.1 first, then the real network cards
 
     void relay_intercom_to_browsers(uint32_t target_cam_id, const uint8_t* framed_si_pkt, size_t len);
 
@@ -51,6 +56,7 @@ private:
     ~BrowserCamServer() override = default;
 
     bool ensure_tls_cert();
+    QSslConfiguration tls_config() const;
     void handle_http_or_upgrade(Session& s, bool& close_conn);
     void handle_ws_frames(Session& s, bool& close_conn);
     void send_ws_frame(QTcpSocket* sock, uint8_t opcode, const QByteArray& payload);
@@ -60,6 +66,7 @@ private:
     public:
         SslServer(const QSslConfiguration& cfg, QObject* parent = nullptr)
             : QTcpServer(parent), cfg_(cfg) {}
+        void set_config(const QSslConfiguration& cfg) { cfg_ = cfg; }
     protected:
         void incomingConnection(qintptr handle) override;
     private:
@@ -71,6 +78,7 @@ private:
     uint16_t http_port_ = 47474;
     uint16_t https_port_ = 47475;
     bool tls_ready_ = false;
+    QSslCertificate ca_cert_;
     QSslCertificate cert_;
     QSslKey key_;
     std::unordered_map<QTcpSocket*, Session> sessions_;

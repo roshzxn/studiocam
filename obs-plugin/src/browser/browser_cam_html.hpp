@@ -372,6 +372,8 @@ inline const char* studiocam_browser_html() {
   let batteryPct = 100;
   let lastRxMs = 0;
   let everConnected = false;
+  let linkOpened = false;  // the WebSocket opened at least once
+  let linkFails = 0;
   const dedupSeen = new Set();
   const dedupOrder = [];
 
@@ -704,6 +706,7 @@ inline const char* studiocam_browser_html() {
 
     ws.onopen = () => {
       lastRxMs = Date.now();
+      linkOpened = true;
       resetPacing();
       forceKeyframeNext = true;
       ws.send(JSON.stringify({
@@ -734,8 +737,24 @@ inline const char* studiocam_browser_html() {
 
     ws.onclose = () => {
       if (everConnected) markConnectionLost();
+      if (!linkOpened && ++linkFails === 2 && location.protocol === 'https:') showCertHelp();
       setTimeout(() => { if (!pinRejected && (!ws || ws.readyState > 1)) connectWs(); }, 2000);
     };
+  }
+
+  // The page loaded but its WebSocket is refused: some browsers (iPhone Safari) do that
+  // until the certificate is really trusted, accepting the warning is not enough
+  async function showCertHelp() {
+    let port = 47474;
+    try { port = (await (await fetch('/health', { cache: 'no-store' })).json()).httpPort || port; } catch (_) {}
+    const a = document.createElement('a');
+    a.href = 'http://' + location.hostname + ':' + port + '/?setup#pin=' + encodeURIComponent(pairingPin);
+    a.textContent = 'Install the certificate';
+    a.style.color = '#38bdf8';
+    const err = document.getElementById('pairErr');
+    err.textContent = 'This device blocks the video link to OBS. ';
+    err.appendChild(a);
+    openPairModal();
   }
 
   function markConnectionLost() {

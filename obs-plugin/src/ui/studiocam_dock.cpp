@@ -6,7 +6,6 @@
 #include "../hub/tally_engine.hpp"
 #include "../intercom/intercom_engine.hpp"
 
-#include <QAbstractSocket>
 #include <QAudioDevice>
 #include <QClipboard>
 #include <QDesktopServices>
@@ -14,10 +13,8 @@
 #include <QGridLayout>
 #include <QGuiApplication>
 #include <QHBoxLayout>
-#include <QHostAddress>
 #include <QJsonObject>
 #include <QMediaDevices>
-#include <QNetworkInterface>
 #include <QPainter>
 #include <QPixmap>
 #include <QScrollArea>
@@ -50,21 +47,8 @@ QFrame* makeSectionCard(const QString& title, QWidget* parent, QVBoxLayout*& out
 } // namespace
 
 QString StudioCamDock::detectPrimaryLanIp() {
-    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
-        const auto flags = iface.flags();
-        if (!flags.testFlag(QNetworkInterface::IsUp) ||
-            !flags.testFlag(QNetworkInterface::IsRunning) ||
-            flags.testFlag(QNetworkInterface::IsLoopBack)) {
-            continue;
-        }
-        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
-            const QHostAddress addr = entry.ip();
-            if (addr.protocol() == QAbstractSocket::IPv4Protocol && !addr.isLoopback()) {
-                return addr.toString();
-            }
-        }
-    }
-    return "127.0.0.1";
+    const QStringList ips = BrowserCamServer::lan_ipv4s();
+    return ips.value(1, ips.first());
 }
 
 // Links carry the PIN after '#', so opening or scanning them needs no typing
@@ -215,7 +199,12 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     pin_row->addWidget(pin_regen_btn);
     cam_sec_layout->addLayout(pin_row);
 
-    auto showQrPopup = [this](const QString& title, const QString& url, const QString& lan) {
+    auto showQrPopup = [this](const QString& title, const QString& path) {
+        if (!BrowserCamServer::instance().has_tls()) {
+            showAlert(AlertSeverity::Warning, "Phones need HTTPS for the camera, and it could not start. Is 'openssl' installed? See the OBS log.");
+            return;
+        }
+        const QString url = BrowserCamServer::instance().lan_url(path) + pin_fragment();
         const QrMatrix qr = encode_qr_l(url.toStdString());
         if (qr.size <= 0) {
             showAlert(AlertSeverity::Warning, "Could not encode QR for URL: " + url);
@@ -245,8 +234,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         auto* img_lbl = new QLabel(dlg);
         img_lbl->setPixmap(pm);
         img_lbl->setAlignment(Qt::AlignCenter);
-        auto* url_lbl = new QLabel(QString("URL: %1\nCert download (optional): http://%2:%3/cert.pem")
-            .arg(url, lan).arg(BrowserCamServer::instance().http_port()), dlg);
+        auto* url_lbl = new QLabel(QString("%1\n\nThe page shows the one-time setup for new phones.").arg(url), dlg);
         url_lbl->setWordWrap(true);
         url_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
         url_lbl->setStyleSheet("color: #38BDF8; font-family: monospace; font-size: 11px;");
@@ -257,10 +245,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
 
     auto* web_row = new QHBoxLayout();
     web_row->setSpacing(5);
-    const QString lan_ip = detectPrimaryLanIp();
-    const QString web_url = BrowserCamServer::instance().has_tls()
-        ? QString("https://%1:%2").arg(lan_ip).arg(BrowserCamServer::instance().https_port())
-        : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+    const QString web_url = BrowserCamServer::instance().lan_url("");
     browser_url_lbl_ = new QLabel(QString("📷 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
     browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
     browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -268,10 +253,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     auto* web_copy_btn = new QPushButton("Copy", cam_sec);
     web_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
     connect(web_copy_btn, &QPushButton::clicked, this, [this]() {
-        const QString lan = detectPrimaryLanIp();
-        const QString u = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
-            : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+        const QString u = BrowserCamServer::instance().lan_url();
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
         showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
     });
@@ -284,11 +266,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
     web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
     connect(web_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
-        const QString lan = detectPrimaryLanIp();
-        const QString url = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
-            : QString("http://%1:%2").arg(lan).arg(BrowserCamServer::instance().http_port());
-        showQrPopup("Scan to Open Browser Camera", url + "/" + pin_fragment(), lan);
+        showQrPopup("Scan to Open Browser Camera", "/");
     });
     web_row->addWidget(browser_url_lbl_, 1);
     web_row->addWidget(web_copy_btn);
@@ -304,10 +282,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     auto* ctrl_copy_btn = new QPushButton("Copy", cam_sec);
     ctrl_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
     connect(ctrl_copy_btn, &QPushButton::clicked, this, [this]() {
-        const QString lan = detectPrimaryLanIp();
-        const QString u = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2/controller").arg(lan).arg(BrowserCamServer::instance().https_port())
-            : QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port());
+        const QString u = BrowserCamServer::instance().lan_url("/controller");
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
         showAlert(AlertSeverity::Info, QString("Copied Browser Controller URL: %1").arg(u));
     });
@@ -319,11 +294,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     auto* ctrl_qr_btn = new QPushButton("📱 QR", cam_sec);
     ctrl_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
     connect(ctrl_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
-        const QString lan = detectPrimaryLanIp();
-        const QString url = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2/controller").arg(lan).arg(BrowserCamServer::instance().https_port())
-            : QString("http://%1:%2/controller").arg(lan).arg(BrowserCamServer::instance().http_port());
-        showQrPopup("Scan to Open Browser Controller", url + pin_fragment(), lan);
+        showQrPopup("Scan to Open Browser Controller", "/controller");
     });
     ctrl_row->addWidget(ctrl_lbl, 1);
     ctrl_row->addWidget(ctrl_copy_btn);
@@ -755,10 +726,10 @@ void StudioCamDock::rebuildCameraCards() {
     if (cams.empty()) {
         const QString lan = detectPrimaryLanIp();
         auto* empty = new QLabel(
-            QString("No cameras connected yet.\n• Mobile App: auto-discovery active on UDP :47473 (Hub LAN %1:47471)\n• Browser (Chrome/Safari): open http://localhost:%2 or https://%1:%3")
+            QString("No cameras connected yet.\n• Mobile App: auto-discovery active on UDP :47473 (Hub LAN %1:47471)\n• Browser (Chrome/Safari): open http://localhost:%2 here, or %3 on another device")
                 .arg(lan)
                 .arg(BrowserCamServer::instance().http_port())
-                .arg(BrowserCamServer::instance().https_port()),
+                .arg(BrowserCamServer::instance().lan_url("")),
             this);
         empty->setWordWrap(true);
         empty->setStyleSheet("color: #64748B; padding: 10px; background: #0A0D14; border: 1px dashed #242E42; border-radius: 6px;");
@@ -921,9 +892,7 @@ void StudioCamDock::refreshRoster() {
     const QString lan = detectPrimaryLanIp();
     host_badge_->setText(QString("LAN %1:47471").arg(lan));
     if (browser_url_lbl_) {
-        const QString web_url = BrowserCamServer::instance().has_tls()
-            ? QString("https://%1:%2").arg(lan).arg(BrowserCamServer::instance().https_port())
-            : QString("http://localhost:%1").arg(BrowserCamServer::instance().http_port());
+        const QString web_url = BrowserCamServer::instance().lan_url("");
         browser_url_lbl_->setText(QString("🌐 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
     }
     const auto cams = CameraHub::instance().cameras();
