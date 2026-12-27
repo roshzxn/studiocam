@@ -24,6 +24,10 @@ final class StudioCamTransport: ObservableObject {
 
     private var mediaListener: NWListener?
     private var mediaConn: NWConnection?
+    private static let maxQueuedVideoBytes = 400_000
+    private let videoLock = NSLock()
+    private var queuedVideoBytes = 0
+    private var skipUntilKeyframe = false
     private var controlConn: NWConnection?
     private var intercomUdp: NWConnection?
     private var intercomUdpListener: NWListener?
@@ -434,7 +438,22 @@ final class StudioCamTransport: ObservableObject {
         var flags: UInt8 = isHevc ? 0x02 : 0x01
         if isKeyframe { flags |= 0x10 }
         let frame = Self.packMediaFrameBytes(type: 1, flags: flags, ptsUs: ptsUs, payload: payload)
-        conn.send(content: frame, completion: .contentProcessed { _ in })
+
+        // On slow Wi-Fi drop frames instead of queueing them up, or the picture falls seconds behind
+        videoLock.lock()
+        if queuedVideoBytes > Self.maxQueuedVideoBytes { skipUntilKeyframe = true }
+        else if isKeyframe { skipUntilKeyframe = false }
+        let skip = skipUntilKeyframe
+        if !skip { queuedVideoBytes += frame.count }
+        videoLock.unlock()
+        if skip { return }
+
+        conn.send(content: frame, completion: .contentProcessed { [weak self] _ in
+            guard let self = self else { return }
+            self.videoLock.lock()
+            self.queuedVideoBytes -= frame.count
+            self.videoLock.unlock()
+        })
     }
 
     func sendFaceMeta(rect: CGRect, confidence: Float) {
