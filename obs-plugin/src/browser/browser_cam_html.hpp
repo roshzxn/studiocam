@@ -384,6 +384,72 @@ inline const char* studiocam_browser_html() {
   let pendingJpeg = false;
   let forceKeyframeNext = true;
 
+  // Wi-Fi pacing. OBS confirms every frame, so we know how far behind the link is and
+  // skip frames before encoding them instead of letting seconds of video pile up.
+  const MIN_BPS = 1200000;
+  const JPEG_MAX_BPS = 40000000;
+  let maxBps = 9000000;
+  let targetBps = 0;       // 0 = start from the maximum
+  let inFlight = [];       // [{ ts, at, bytes }] sent, not confirmed yet
+  let ackedBytes = 0;
+  let ackedSteps = [];     // bytes confirmed in each of the last 4 pacing steps
+  let linkBusy = false;    // the link was behind at some point since the last pacing step
+  let minRtt = 0;
+  let calmSteps = 0;
+  let holdSteps = 0;
+  let lastKeyMs = 0;
+  let halfRateSkip = false;
+
+  function resetPacing() {
+    inFlight = []; ackedBytes = 0; ackedSteps = []; linkBusy = false; minRtt = 0; calmSteps = 0; holdSteps = 0;
+  }
+  function onFrameAck(ts, needKey) {
+    const now = performance.now();
+    while (inFlight.length && inFlight[0].ts <= ts) {
+      const f = inFlight.shift();
+      const rtt = now - f.at;
+      ackedBytes += f.bytes;
+      minRtt = minRtt ? Math.min(minRtt * 1.002, rtt) : rtt;
+      if (rtt > minRtt + 100 && !afterKeyframe()) linkBusy = true;
+    }
+    if (needKey) forceKeyframeNext = true;
+  }
+  // One keyframe is as big as a dozen normal frames, a short bump after it is not a slow link
+  function afterKeyframe() { return performance.now() - lastKeyMs < 350; }
+  function linkBehind() {
+    if (!inFlight.length) return false;
+    const behind = performance.now() - inFlight[0].at > minRtt + 90;
+    if (behind && !afterKeyframe()) linkBusy = true;
+    return behind;
+  }
+  function trackSent(ts, bytes) {
+    inFlight.push({ ts, at: performance.now(), bytes });
+    fpsCount++;
+    bytesSentSec += bytes;
+  }
+  // Runs 4x a second: back off fast when the link is behind, creep up when it is calm
+  setInterval(() => {
+    const top = preferWebCodecs ? maxBps : JPEG_MAX_BPS;
+    if (!targetBps || targetBps > top) targetBps = top;
+    ackedSteps.push(ackedBytes);
+    if (ackedSteps.length > 4) ackedSteps.shift();
+    ackedBytes = 0;
+    const measured = ackedSteps.reduce((a, b) => a + b, 0) * 8 * 4 / ackedSteps.length;
+    if (holdSteps > 0) holdSteps--;
+    if (linkBusy) {
+      calmSteps = 0;
+      if (holdSteps === 0) {
+        targetBps = Math.max(MIN_BPS, Math.min(targetBps * 0.85, Math.max(measured * 0.9, targetBps * 0.6)));
+        holdSteps = 3;
+      }
+    } else if (inFlight.length || measured > 0) {
+      if (++calmSteps >= 4 && calmSteps % 2 === 0) targetBps = Math.min(top, targetBps * 1.1);
+    }
+    linkBusy = false;
+    if (!preferWebCodecs) window.jpegQuality = Math.max(0.35, Math.min(0.74, 0.35 + 0.39 * targetBps / 25000000));
+    applyEncoderBitrate();
+  }, 250);
+
   document.getElementById('camNameInput').value = camName;
   document.getElementById('pinInput').value = pairingPin;
   document.getElementById('proNameInput').value = camName;
@@ -629,6 +695,7 @@ inline const char* studiocam_browser_html() {
 
     ws.onopen = () => {
       lastRxMs = Date.now();
+      resetPacing();
       forceKeyframeNext = true;
       ws.send(JSON.stringify({
         type: 'hello',
@@ -682,6 +749,9 @@ inline const char* studiocam_browser_html() {
         pinRejected = true; // wait for a new PIN instead of retrying the wrong one
         document.getElementById('pairErr').textContent = msg.reason || 'Invalid PIN';
         openPairModal();
+        break;
+      case 'vack':
+        onFrameAck(msg.ts, msg.key);
         break;
       case 'ping':
         if (ws && ws.readyState === 1) ws.send(JSON.stringify({ type: 'pong', ts: msg.ts || Date.now() }));
@@ -805,11 +875,11 @@ inline const char* studiocam_browser_html() {
     nextAudioTime += abuf.duration;
   }
 
-  function packMediaFrame(type, flags, payloadBytes) {
+  function packMediaFrame(type, flags, payloadBytes, tsUs) {
     const out = new Uint8Array(16 + payloadBytes.length);
     const dv = new DataView(out.buffer);
     out[0] = 0x53; out[1] = 0x43; out[2] = type; out[3] = flags;
-    const us = Math.floor(performance.now() * 1000);
+    const us = tsUs || Math.floor(performance.now() * 1000);
     dv.setUint32(4, Math.floor(us / 4294967296), false);
     dv.setUint32(8, us >>> 0, false);
     dv.setUint32(12, payloadBytes.length, false);
@@ -828,6 +898,16 @@ inline const char* studiocam_browser_html() {
 
   let encoderInitPromise = null;
   let encoderInitKey = '';
+  let encoderCfg = null;
+
+  function applyEncoderBitrate() {
+    if (!hwEncoder || hwEncoder.state !== 'configured' || !encoderCfg) return;
+    const cur = encoderCfg.bitrate;
+    // Small steps are not worth restarting the encoder's rate control for
+    if (targetBps > cur * 0.85 && targetBps < cur * 1.25 && !(targetBps === maxBps && cur < maxBps)) return;
+    encoderCfg = { ...encoderCfg, bitrate: Math.round(targetBps) };
+    try { hwEncoder.configure(encoderCfg); } catch (_) { closeHwEncoder(); }
+  }
 
   function initHwEncoderFor(w, h, fps) {
     if (!preferWebCodecs || typeof VideoEncoder === 'undefined' || typeof VideoFrame === 'undefined') return null;
@@ -838,16 +918,16 @@ inline const char* studiocam_browser_html() {
     encoderInitKey = key;
     encoderInitPromise = (async () => {
       closeHwEncoder();
-      const bps = h >= 1080 ? (fps >= 50 ? 9000000 : 7000000) : (fps >= 50 ? 5500000 : 4000000);
-      // Constrained Baseline L4.2 first -> guarantees zero B-frame reordering latency at 1080p60
-      const configs = [
-        { codec: 'avc1.42002A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
-        { codec: 'avc1.42E02A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
-        { codec: 'avc1.4D002A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
-        { codec: 'avc1.64002A', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
-        { codec: 'avc1.420028', width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: 'prefer-hardware', latencyMode: 'realtime', avc: { format: 'annexb' } },
-        { codec: 'avc1.42E01F', width: w, height: h, bitrate: bps, framerate: fps, latencyMode: 'realtime', avc: { format: 'annexb' } },
-      ];
+      maxBps = h >= 1080 ? (fps >= 50 ? 9000000 : 7000000) : (fps >= 50 ? 5500000 : 4000000);
+      const bps = Math.round(targetBps ? Math.min(targetBps, maxBps) : maxBps);
+      // Constrained Baseline L4.2 first -> guarantees zero B-frame reordering latency at 1080p60.
+      // Then the same without hardware: software H.264 still beats JPEG, which needs ~10x the Wi-Fi.
+      const configs = [];
+      for (const hw of ['prefer-hardware', 'no-preference']) {
+        for (const codec of ['avc1.42002A', 'avc1.42E02A', 'avc1.4D002A', 'avc1.64002A', 'avc1.420028', 'avc1.42E01F']) {
+          configs.push({ codec, width: w, height: h, bitrate: bps, framerate: fps, hardwareAcceleration: hw, latencyMode: 'realtime', avc: { format: 'annexb' } });
+        }
+      }
       let chosen = null;
       for (const c of configs) {
         try {
@@ -865,17 +945,12 @@ inline const char* studiocam_browser_html() {
       const enc = new VideoEncoder({
         output: (chunk) => {
           if (!ws || ws.readyState !== 1 || paused) return;
-          if (ws.bufferedAmount > 128 * 1024 && chunk.type !== 'key') {
-            forceKeyframeNext = true;
-            return;
-          }
           const raw = new Uint8Array(chunk.byteLength);
           chunk.copyTo(raw);
           const flags = 0x01 | (chunk.type === 'key' ? 0x10 : 0x00); // FLAG_CODEC_H264 | FLAG_KEYFRAME
-          const pkt = packMediaFrame(1, flags, raw);
+          const pkt = packMediaFrame(1, flags, raw, chunk.timestamp);
           ws.send(pkt);
-          fpsCount++;
-          bytesSentSec += pkt.byteLength;
+          trackSent(chunk.timestamp, pkt.byteLength);
         },
         error: () => {
           preferWebCodecs = false;
@@ -884,6 +959,7 @@ inline const char* studiocam_browser_html() {
         }
       });
       enc.configure(chosen);
+      encoderCfg = chosen;
       hwEncoder = enc;
       activeEncoderCfg = key;
       activeCodecName = 'H264';
@@ -916,6 +992,13 @@ inline const char* studiocam_browser_html() {
       if (nowTs - lastSendTs < minInterval) return;
     }
 
+    if (linkBehind()) return;
+    // On a weak link 30 clean frames look better than 60 smeared ones
+    if (preferWebCodecs && targetFps >= 50 && targetBps && targetBps < maxBps * 0.4) {
+      halfRateSkip = !halfRateSkip;
+      if (halfRateSkip) return;
+    }
+
     const vw = vf.videoWidth, vh = vf.videoHeight;
     const effRot = getEffectiveRotateDeg();
     const swapDims = (effRot % 180) !== 0;
@@ -944,8 +1027,9 @@ inline const char* studiocam_browser_html() {
           capCtx.restore();
           vframe = new VideoFrame(capCanvas, { timestamp: Math.floor(performance.now() * 1000) });
         }
-        const isKey = forceKeyframeNext || (hwFrameCount % targetFps === 0);
-        forceKeyframeNext = false;
+        // Nothing gets lost on the way, and OBS asks when it needs a keyframe, so they can be rare
+        const isKey = (forceKeyframeNext && nowTs - lastKeyMs > 250) || hwFrameCount === 0 || nowTs - lastKeyMs > 10000;
+        if (isKey) { forceKeyframeNext = false; lastKeyMs = nowTs; }
         hwFrameCount++;
         enc.encode(vframe, { keyFrame: isKey });
         vframe.close();
@@ -955,7 +1039,7 @@ inline const char* studiocam_browser_html() {
 
     // Fallback MJPEG path (when WebCodecs H.264 is unavailable)
     activeCodecName = 'MJPEG';
-    if (pendingJpeg || ws.bufferedAmount > 256 * 1024) return;
+    if (pendingJpeg) return;
     lastSendTs = nowTs;
     pendingJpeg = true;
     const fbSwap = (effRot % 180) !== 0;
@@ -980,10 +1064,10 @@ inline const char* studiocam_browser_html() {
       try {
         if (blob && ws && ws.readyState === 1 && !paused) {
           const ab = await blob.arrayBuffer();
-          const pkt = packMediaFrame(1, 0x03 | 0x10, new Uint8Array(ab));
+          const ts = Math.floor(performance.now() * 1000);
+          const pkt = packMediaFrame(1, 0x03 | 0x10, new Uint8Array(ab), ts);
           ws.send(pkt);
-          fpsCount++;
-          bytesSentSec += pkt.byteLength;
+          trackSent(ts, pkt.byteLength);
         }
       } finally {
         pendingJpeg = false;

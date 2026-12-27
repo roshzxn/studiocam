@@ -10,7 +10,8 @@ namespace studiocam {
 
 void register_studiocam_source();
 void relay_usb_intercom_to_sources(uint32_t target_cam_id, const uint8_t* framed_pkt, size_t len);
-void push_browser_video_frame(
+// Returns false when OBS needs a keyframe before it can show this camera
+bool push_browser_video_frame(
     const std::string& device_id,
     uint8_t codec_flags,
     const uint8_t* payload,

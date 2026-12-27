@@ -537,7 +537,10 @@ void BrowserCamServer::handle_ws_frames(Session& s, bool& close_conn) {
             const uint8_t* body = raw + sizeof(MediaFrameHeader);
             const auto ptype = static_cast<PacketType>(hdr.type);
             if (ptype == PacketType::VideoNal && hdr.payload_len > 0) {
-                push_browser_video_frame(cur.device_id, hdr.flags, body, hdr.payload_len, hdr.timestamp_us);
+                const bool ok = push_browser_video_frame(cur.device_id, hdr.flags, body, hdr.payload_len, hdr.timestamp_us);
+                // The page paces itself on these, see onFrameAck()
+                send_ws_frame(raw_sock, 0x1, QByteArray("{\"type\":\"vack\",\"ts\":") +
+                    QByteArray::number(static_cast<qulonglong>(hdr.timestamp_us)) + (ok ? "}" : ",\"key\":true}"));
             } else if (ptype == PacketType::IntercomOpus && hdr.payload_len > 0) {
                 const QByteArray fwd(reinterpret_cast<const char*>(full_payload.constData()), full_payload.size());
                 if (cur.cam_id == 0 && hdr.payload_len >= sizeof(IntercomUdpHeader) && body[0] == 'S' && body[1] == 'I' && (body[3] & 0x02) != 0) {
