@@ -79,8 +79,9 @@ inline const char* studiocam_browser_html() {
   }
   .pill {
     border: 1px solid var(--border); background: var(--pill); color: #fff;
-    border-radius: 999px; padding: 6px 9px; font-size: 11px; font-weight: 800;
-    white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 4px;
+    border-radius: 999px; padding: 6px 10px; font-size: 11px; font-weight: 800;
+    white-space: nowrap; cursor: pointer; display: inline-flex; align-items: center; gap: 5px;
+    backdrop-filter: blur(8px);
   }
   .pill.hidden { display: none; }
   .pill.active { background: rgba(14,27,46,.92); color: var(--cyan); border-color: var(--cyan); }
@@ -95,8 +96,9 @@ inline const char* studiocam_browser_html() {
     flex: 1; display: flex; align-items: flex-end; justify-content: space-between; gap: 8px; padding: 6px 0;
   }
   .rail {
-    background: rgba(10, 14, 22, 0.74); border: 1px solid rgba(255,255,255,0.14);
+    background: rgba(10, 14, 22, 0.78); border: 1px solid rgba(255,255,255,0.14);
     border-radius: 16px; padding: 6px; display: flex; flex-direction: column; gap: 6px;
+    backdrop-filter: blur(8px);
   }
   .rail.hidden { display: none; }
   .rail-btn {
@@ -181,7 +183,7 @@ inline const char* studiocam_browser_html() {
     </svg>
     <h2 style="color:#facc15;">CAMERA OFF (PAUSED)</h2>
     <p>Browser camera track stopped • OBS source deactivated • Tally & Walkie-Talkie live</p>
-    <button class="primary-btn" style="background:#10b981;color:#000;border-color:#6ee7b7;" onclick="togglePause(false)">▶ TURN CAMERA BACK ON</button>
+    <button class="primary-btn" style="background:#10b981;color:#000;border-color:#6ee7b7;" onclick="togglePause(false)">TURN CAMERA BACK ON</button>
   </div>
 </div>
 
@@ -194,8 +196,8 @@ inline const char* studiocam_browser_html() {
           <circle cx="32" cy="32" r="10" fill="#38bdf8"/>
         </svg>
         <button id="tallyPill" class="pill hud-item" onclick="togglePro()">STANDBY</button>
-        <button id="statsPill" class="pill hud-item" onclick="togglePro()">● CONNECTING • --fps</button>
-        <button id="ifbPill" class="pill green hud-item" onclick="toggleAudioMonitor()">🎧 IFB ON</button>
+        <button id="statsPill" class="pill hud-item" onclick="togglePro()">CONNECTING • --fps</button>
+        <button id="ifbPill" class="pill green hud-item" onclick="toggleAudioMonitor()">IFB ON</button>
         <button id="lensToggleBtn" class="pill active hud-item" onclick="toggleHudPart('lens')">LENS</button>
         <button id="toolsToggleBtn" class="pill active hud-item" onclick="toggleHudPart('tools')">TOOLS</button>
         <button id="scenesToggleBtn" class="pill active hud-item" onclick="toggleHudPart('scenes')">SCENES</button>
@@ -203,16 +205,16 @@ inline const char* studiocam_browser_html() {
         <button class="pill hud-item" onclick="toggleDim(true)">DIM</button>
       </div>
       <div class="top-pinned">
-        <button id="rotPill" class="pill hud-item" title="Rotate Camera Orientation" onclick="cycleManualRotate()">⟳ 0°</button>
-        <button class="pill active hud-item" title="Open Browser Controller" onclick="location.href='/controller'">🎛 CTRL</button>
-        <button id="fullBtn" class="pill active hud-item" title="Fullscreen (Hide Search Bar)" onclick="toggleFullscreenBarless()">⛶ FULL</button>
-        <button class="pill gold hud-item" onclick="togglePro()">⚙ PRO</button>
+        <button id="rotPill" class="pill hud-item" title="Rotate Camera Orientation" onclick="cycleManualRotate()">ROT 0°</button>
+        <button class="pill active hud-item" title="Open Browser Controller" onclick="location.href='/controller'">CTRL</button>
+        <button id="fullBtn" class="pill active hud-item" title="Fullscreen (Hide Search Bar)" onclick="toggleFullscreenBarless()">FULL</button>
+        <button class="pill gold hud-item" onclick="togglePro()">PRO</button>
       </div>
     </div>
     <div style="display:flex;justify-content:center;">
       <div id="cueBanner">
         <span id="cueText">DIRECTOR: --</span>
-        <button class="pill" style="background:#000;color:#fff;" onclick="sendCueAck()">👍 COPY</button>
+        <button class="pill" style="background:#000;color:#fff;" onclick="sendCueAck()">COPY</button>
       </div>
     </div>
   </div>
@@ -222,16 +224,16 @@ inline const char* studiocam_browser_html() {
       <button class="rail-btn" id="lensUW" onclick="switchLensMode('uw')">0.5x</button>
       <button class="rail-btn on" id="lensW" onclick="switchLensMode('w')">1x</button>
       <button class="rail-btn" id="lensT" onclick="switchLensMode('t')">2x</button>
-      <button class="rail-btn" id="torchBtn" onclick="toggleTorch()">⚡ LED</button>
+      <button class="rail-btn" id="torchBtn" onclick="toggleTorch()">LED</button>
     </div>
 
     <div id="sceneBar" class="hud-item hidden"></div>
 
     <div id="toolsRail" class="rail hud-item">
       <button class="rail-btn" id="gridBtn" onclick="cycleGrid()">GRID</button>
-      <button class="rail-btn" id="pauseBtn" onclick="togglePause()">⏸ PAUSE</button>
-      <button class="rail-btn blue" id="copyBtn" onclick="sendCueAck()">👍 COPY</button>
-      <button class="rail-btn orange" id="pttBtn">🎙 PTT</button>
+      <button class="rail-btn" id="pauseBtn" onclick="togglePause()">PAUSE</button>
+      <button class="rail-btn blue" id="copyBtn" onclick="sendCueAck()">COPY</button>
+      <button class="rail-btn orange" id="pttBtn">PTT</button>
       <div class="vu-wrap" id="vuWrap"><div class="vu-bar" id="vuBar"></div></div>
     </div>
   </div>
@@ -240,13 +242,13 @@ inline const char* studiocam_browser_html() {
 <div id="proDrawer">
   <div style="display:flex;justify-content:space-between;align-items:center;">
     <strong style="color:#facc15;">StudioCam Browser Pro</strong>
-    <button class="pill" onclick="togglePro(false)">✕</button>
+    <button class="pill" onclick="togglePro(false)">Close</button>
   </div>
   <div class="sec-title">CAMERA & CONTROLLER</div>
   <input id="proNameInput" class="field" placeholder="Camera Name (e.g. Chrome Cam)" />
   <select id="camSelect" class="field" style="font-size:12px;"></select>
   <button class="primary-btn" onclick="applyProConnect()">Apply Camera & Reconnect</button>
-  <button class="rail-btn blue" style="padding:9px 12px;" onclick="location.href='/controller'">🎛 Open Browser Controller</button>
+  <button class="rail-btn blue" style="padding:9px 12px;" onclick="location.href='/controller'">Open Browser Controller</button>
 
   <div class="sec-title">VIDEO ENCODING & FPS</div>
   <div class="row-wrap">
@@ -283,7 +285,7 @@ inline const char* studiocam_browser_html() {
     <input id="camNameInput" class="field" placeholder="Camera Name (e.g. Chrome Cam)" />
     <input id="pinInput" class="field" placeholder="Pairing PIN" autocomplete="off" />
     <div id="pairErr" class="err"></div>
-    <button class="primary-btn" onclick="startFromModal()">▶ Start 60 FPS Camera</button>
+    <button class="primary-btn" onclick="startFromModal()">Start 60 FPS Camera</button>
   </div>
 </div>
 
@@ -291,7 +293,7 @@ inline const char* studiocam_browser_html() {
   <div class="card">
     <h2>Hide Search Bar on iPhone Safari</h2>
     <p>Apple blocks standard web fullscreen on iPhone tabs. To run StudioCam 100% barless like a native app:</p>
-    <p style="color:#f8fafc;">1. Tap the Safari <strong>Share (□↑)</strong> button.<br/>2. Choose <strong>Add to Home Screen</strong>.<br/>3. Open <strong>StudioCam</strong> from your Home Screen.</p>
+    <p style="color:#f8fafc;">1. Tap the Safari <strong>Share</strong> button.<br/>2. Choose <strong>Add to Home Screen</strong>.<br/>3. Open <strong>StudioCam</strong> from your Home Screen.</p>
     <button class="primary-btn" onclick="document.getElementById('iosFsModal').classList.add('hidden')">Got It</button>
   </div>
 </div>
@@ -587,7 +589,7 @@ inline const char* studiocam_browser_html() {
     vf.style.transform = parts.join(' ');
     const rp = document.getElementById('rotPill');
     if (rp) {
-      rp.textContent = manualRotateDeg ? ('⟳ ' + manualRotateDeg + '°') : (effRot ? '⟳ LAND' : '⟳ 0°');
+      rp.textContent = manualRotateDeg ? ('ROT ' + manualRotateDeg + '°') : (effRot ? 'ROT LAND' : 'ROT 0°');
       rp.classList.toggle('gold', effRot !== 0);
     }
   }
@@ -760,8 +762,8 @@ inline const char* studiocam_browser_html() {
   function markConnectionLost() {
     tallyFrame.className = 'lost';
     tallyPill.className = 'pill lost hud-item';
-    tallyPill.textContent = '⚠ OBS LOST';
-    statsPill.textContent = '● OFFLINE • Reconnecting...';
+    tallyPill.textContent = 'OBS LOST';
+    statsPill.textContent = 'OFFLINE • Reconnecting...';
   }
 
   function handleJson(msg) {
@@ -790,10 +792,10 @@ inline const char* studiocam_browser_html() {
         tallyFrame.className = st;
         if (st === 'program') {
           tallyPill.className = 'pill live hud-item';
-          tallyPill.textContent = '● ' + air + (msg.programScene ? ' • ' + msg.programScene : '');
+          tallyPill.textContent = air + (msg.programScene ? ' • ' + msg.programScene : '');
         } else if (st === 'preview') {
           tallyPill.className = 'pill pvw hud-item';
-          tallyPill.textContent = '◐ PVW' + (msg.previewScene ? ' • ' + msg.previewScene : '');
+          tallyPill.textContent = 'PVW' + (msg.previewScene ? ' • ' + msg.previewScene : '');
         } else {
           tallyPill.className = 'pill hud-item';
           tallyPill.textContent = 'STANDBY';
@@ -840,7 +842,7 @@ inline const char* studiocam_browser_html() {
       const isPvw = roster.studioMode && slot.scene === roster.previewScene && !isLive;
       const b = document.createElement('button');
       b.className = 'pill ' + (isLive ? 'live' : (isPvw ? 'pvw' : ''));
-      b.textContent = isLive ? ('● ' + slot.label) : (isPvw ? ('◐ ' + slot.label) : slot.label);
+      b.textContent = slot.label;
       let clickTimer = null;
       b.onclick = () => {
         if (clickTimer) {
@@ -874,15 +876,15 @@ inline const char* studiocam_browser_html() {
     ensureAudioCtx();
     if (audioCtx.state === 'suspended') {
       ifbPill.className = 'pill warn hud-item';
-      ifbPill.textContent = '🔊 TAP TO HEAR';
+      ifbPill.textContent = 'TAP FOR IFB';
       audioCtx.resume().catch(() => {});
     } else {
       ifbPill.className = 'pill live hud-item';
-      ifbPill.textContent = '🔊 DIRECTOR';
+      ifbPill.textContent = 'DIRECTOR';
       clearTimeout(ifbPill._t);
       ifbPill._t = setTimeout(() => {
         ifbPill.className = 'pill ' + (audioMonitorOn ? 'green' : 'warn') + ' hud-item';
-        ifbPill.textContent = audioMonitorOn ? '🎧 IFB ON' : '🔇 MUTED';
+        ifbPill.textContent = audioMonitorOn ? 'IFB ON' : 'MUTED';
       }, 450);
     }
     const pcmBytes = si.subarray(18);
@@ -1131,7 +1133,7 @@ inline const char* studiocam_browser_html() {
       const effSwap = (getEffectiveRotateDeg() % 180) !== 0;
       const curW = effSwap ? (vf.videoHeight || reqW) : (vf.videoWidth || reqW);
       const curH = effSwap ? (vf.videoWidth || reqH) : (vf.videoHeight || reqH);
-      statsPill.textContent = '● ' + curW + 'x' + curH + '•' + fps + 'f•' + activeCodecName + '•' + kbps + 'k • ' + batteryPct + '%';
+      statsPill.textContent = curW + 'x' + curH + ' • ' + fps + 'fps • ' + activeCodecName + ' • ' + kbps + 'k • ' + batteryPct + '%';
       statsPill.style.color = '#10b981';
       ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
       if (lastRxMs && Date.now() - lastRxMs > 6500) {
@@ -1223,7 +1225,7 @@ inline const char* studiocam_browser_html() {
   }
   function stopPtt() {
     pttActive = false;
-    pttBtn.classList.remove('red'); pttBtn.classList.add('orange'); pttBtn.textContent = '🎙 PTT';
+    pttBtn.classList.remove('red'); pttBtn.classList.add('orange'); pttBtn.textContent = 'PTT';
     vuBar.style.width = '0%';
     if (micProc) {
       try { if (micProc.port) micProc.port.postMessage('stop'); } catch (_) {}
@@ -1240,7 +1242,7 @@ inline const char* studiocam_browser_html() {
   // Fullscreen & Hide Search Bar for Chrome + Safari
   function updateFullBtn() {
     const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement || navigator.standalone);
-    fullBtn.textContent = isFs ? '✕ EXIT' : '⛶ FULL';
+    fullBtn.textContent = isFs ? 'EXIT' : 'FULL';
     fullBtn.classList.toggle('gold', isFs);
   }
   document.addEventListener('fullscreenchange', updateFullBtn);
@@ -1278,7 +1280,7 @@ inline const char* studiocam_browser_html() {
     ensureAudioCtx();
     audioMonitorOn = !audioMonitorOn;
     ifbPill.className = 'pill ' + (audioMonitorOn ? 'green' : 'warn') + ' hud-item';
-    ifbPill.textContent = audioMonitorOn ? '🎧 IFB ON' : '🔇 MUTED';
+    ifbPill.textContent = audioMonitorOn ? 'IFB ON' : 'MUTED';
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
     }
@@ -1289,7 +1291,7 @@ inline const char* studiocam_browser_html() {
     pauseOverlay.classList.toggle('show', paused);
     const pbtn = document.getElementById('pauseBtn');
     pbtn.className = 'rail-btn ' + (paused ? 'green' : '');
-    pbtn.textContent = paused ? '▶ PLAY' : '⏸ PAUSE';
+    pbtn.textContent = paused ? 'PLAY' : 'PAUSE';
     if (paused) stopCameraStream(); else await startCameraStream().catch(() => {});
     if (ws && ws.readyState === 1) {
       ws.send(JSON.stringify({ type: 'telemetry', batteryPct: batteryPct, headsetConnected: audioMonitorOn, videoPaused: paused }));
@@ -1390,7 +1392,16 @@ inline const char* studiocam_browser_html() {
       ctx.strokeRect(pad, 0, c.width - pad * 2, c.height);
     }
   }
-  window.cycleGrid = () => { gridMode = (gridMode + 1) % 4; drawGrid(); };
+  window.cycleGrid = () => {
+    gridMode = (gridMode + 1) % 4;
+    const labels = ['GRID', '3x3', '2.39:1', '9:16'];
+    const gb = document.getElementById('gridBtn');
+    if (gb) {
+      gb.textContent = labels[gridMode];
+      gb.classList.toggle('on', gridMode > 0);
+    }
+    drawGrid();
+  };
   window.addEventListener('resize', drawGrid);
 
   function applyHudVis() {
