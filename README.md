@@ -25,10 +25,10 @@ StudioCam evolves the open-source `droidcam-obs-plugin` architecture into a comp
 | :--- | :--- |
 | **100% Native OBS Dock** | Single **StudioCam Pro Console** dock inside OBS Studio — shows LAN IP, live tally banner (`ON AIR` / `REC` / `STANDBY`), Studio Mode `CUT / TRANS`, connected phone telemetry, camera controls, and scene shortcuts. |
 | **Isolated Director Mic (IFB)** | Select any **Custom Microphone & Headset** right inside OBS Dock with **Gain**, **Noise Gate**, live **Peak/VU Meter**, **Hold-to-Talk**, **Latch**, **Per-Camera Talk**, and global OBS **Push-to-Talk Hotkey** (`Settings → Hotkeys`). Routed separately over Opus (`UDP 47472` + USB TCP relay) with `(srcCamId, seq)` deduplication so it **never** plays twice or leaks into your broadcast stream audio. |
-| **Broadcast Tally & Visual Cues** | Recursive Program / Preview / Standby tally resolver supporting OBS Groups, Nested Scenes, live `transition_start` / `transition_stop` tracking, and Studio Mode transitions, plus heartbeat liveness (`OBS CONNECTION LOST` alert on drops). Sends silent visual cues (`ZOOM IN`, `WIDER`, `PAN L/R`, `FOCUS`, `GOING LIVE`, or custom typed cues) with phone vibration and 1-tap `👍 COPY` acknowledgments. |
-| **Pairing PIN & Safe Scene Control** | Every Wi-Fi / USB client must pair using the random 6-digit PIN shown in OBS Dock (`Set PIN` / `Copy` / `↻ New PIN`). Mobile Scene Switching is **disabled by default** (`Off by Default`) until enabled in the Dock. |
+| **Broadcast Tally & Visual Cues** | Recursive Program / Preview / Standby tally resolver supporting OBS Groups, Nested Scenes, live `transition_start` / `transition_stop` tracking, and Studio Mode transitions, plus heartbeat liveness (`OBS CONNECTION LOST` alert on drops). Sends silent visual cues (`ZOOM IN`, `WIDER`, `PAN L/R`, `FOCUS`, `GOING LIVE`, or custom typed cues) with phone vibration and 1-tap `COPY` acknowledgments. |
+| **Pairing PIN & Safe Scene Control** | Every Wi-Fi / USB client must pair using the random 6-digit PIN shown in OBS Dock (`Set PIN` / `Copy` / `New`). Mobile Scene Switching is **disabled by default** (`Off by Default`) until enabled in the Dock. |
 | **Selectable Scene Changer** | Check any subset of OBS scenes directly inside the OBS Dock, assign custom button labels, and switch live/preview scenes right from the Android or iPhone viewfinder. |
-| **Pause & Deactivate in OBS** | Tapping **PAUSE** on the phone keeps the viewfinder & intercom alive while automatically hiding/deactivating the source in OBS (or switching to a configured fallback scene). Tapping **▶ PLAY** restores visibility and forces an instant IDR keyframe. |
+| **Pause & Deactivate in OBS** | Tapping **PAUSE** on the phone keeps the viewfinder & intercom alive while automatically hiding/deactivating the source in OBS (or switching to a configured fallback scene). Tapping **PLAY** restores visibility and forces an instant IDR keyframe. |
 | **GPU Color & Auto-Framing** | Built-in `studiocam_fx` OBS effect filter with 3D `.cube` LUT grading, exposure/contrast/saturation/warmth/tint sliders, and spring-damped **Virtual PTZ Face Auto-Framing**. |
 | **Pro Mobile Camera Apps** | **Android** (`1080p`/`720p`, `30`/`60 FPS`, `H.264`/`HEVC`, pinch-to-zoom, tap-to-autofocus, 48 kHz phone mic + live HUD VU meter, zero-config LAN auto-discovery, USB ADB, Torch, OLED Dim) & **iOS** (SwiftUI + AVFoundation + VideoToolbox + Vision). |
 
@@ -38,13 +38,13 @@ StudioCam evolves the open-source `droidcam-obs-plugin` architecture into a comp
 
 ```mermaid
 flowchart LR
-    subgraph Mobile["📱 Android / iPhone StudioCam"]
+    subgraph Mobile["Android / iPhone StudioCam"]
         CAM["Camera + Hardware Encoder (H.264 / HEVC)"]
         VU["48 kHz Mic + Headset-Safe IFB"]
         HUD["Tally Frame + Selectable Scene Changer"]
     end
 
-    subgraph OBS["🎬 OBS Studio (studiocam-obs Plugin)"]
+    subgraph OBS["OBS Studio (studiocam-obs Plugin)"]
         SRC["Video/Audio Decoder (FFmpeg) + USB (usbmuxd / ADB)"]
         FX["GPU Filter: .cube LUT + Face PTZ (studiocam_fx)"]
         HUB["CameraHub (:47471 WS/TCP) + Beacon (:47473 UDP)"]
@@ -128,7 +128,7 @@ Open **StudioCam** on Android — it listens automatically on UDP `:47473` to di
 ### 4. Use Any Browser (Chrome / Safari) Without Installing an App (`feat/browser-cam`)
 Launch OBS Studio and look at **Browser URL** in **StudioCam Pro Console**:
 - **On the same OBS PC**: open `http://localhost:47474` in Chrome or Firefox (`Open` button in Dock).
-- **On iPhone Safari / Android Chrome / another PC**: scan the dock's **QR** code (or open `http://<OBS_LAN_IP>:47474` and enter the **Pairing PIN**), then click **`➕ Scene`** in OBS Dock.
+- **On iPhone Safari / Android Chrome / another PC**: scan the dock's **QR** code (or open `http://<OBS_LAN_IP>:47474` and enter the **Pairing PIN**), then click **`+ Scene`** in OBS Dock.
 
 Browsers only allow the camera on HTTPS, so each new device needs a one-time setup. The page shows the steps:
 - **Android / computers**: accept the warning (`Advanced → Proceed`), or install the certificate to never see it again.

@@ -19,13 +19,13 @@ struct TallyOverlay: View {
     }
 
     private var pillLabel: String {
-        if isConnectionLost { return "⚠ OBS CONNECTION LOST — TALLY STALE" }
+        if isConnectionLost { return "OBS CONNECTION LOST — TALLY STALE" }
         switch state {
         case .program:
             let air = isOnAir ? "ON AIR" : "LIVE"
-            return programScene.isEmpty ? "● \(air)" : "● \(air) • \(programScene)"
+            return programScene.isEmpty ? air : "\(air) • \(programScene)"
         case .preview:
-            return previewScene.isEmpty ? "◐ PREVIEW" : "◐ PREVIEW • \(previewScene)"
+            return previewScene.isEmpty ? "PREVIEW" : "PREVIEW • \(previewScene)"
         case .standby:
             return "STANDBY"
         }
@@ -57,7 +57,7 @@ struct TallyOverlay: View {
                         Text("\(cue.from ?? "DIRECTOR"): \(cue.cue ?? "")")
                             .font(.headline.bold())
                             .foregroundColor(.black)
-                        Button("👍 COPY") {
+                        Button("COPY") {
                             onAckCue(cue.cue ?? "")
                         }
                         .padding(.horizontal, 12)

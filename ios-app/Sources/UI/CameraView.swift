@@ -93,7 +93,7 @@ struct CameraView: View {
                             camera.setVideoPaused(false)
                             transport.sendTelemetry(headsetConnected: intercom.headsetConnected, mode: intercom.mode, videoPaused: false)
                         } label: {
-                            Text("▶ TURN CAMERA BACK ON")
+                            Text("TURN CAMERA BACK ON")
                                 .font(.subheadline.bold())
                                 .padding(.horizontal, 18)
                                 .padding(.vertical, 10)
@@ -163,7 +163,7 @@ struct CameraView: View {
                                         .foregroundColor(camera.activeLens == lens ? .black : .white)
                                         .clipShape(Capsule())
                                     }
-                                    Button("⚡ LED") {
+                                    Button("LED") {
                                         camera.toggleTorch()
                                     }
                                     .font(.caption2.bold())
@@ -197,7 +197,7 @@ struct CameraView: View {
                                             ForEach(customSlots) { slot in
                                                 let isLive = (slot.scene == roster.programScene)
                                                 let isPvw = (roster.studioMode && slot.scene == roster.previewScene && !isLive)
-                                                Text(isLive ? "● \(slot.label)" : (isPvw ? "◐ \(slot.label)" : slot.label))
+                                                Text(slot.label)
                                                     .font(.caption.bold())
                                                     .padding(.horizontal, 12)
                                                     .padding(.vertical, 7)
@@ -232,7 +232,7 @@ struct CameraView: View {
 
                             if showToolsRail {
                                 VStack(spacing: 6) {
-                                    Button(camera.videoPaused ? "▶ PLAY" : "PAUSE") {
+                                    Button(camera.videoPaused ? "PLAY" : "PAUSE") {
                                         let nextPaused = !camera.videoPaused
                                         camera.setVideoPaused(nextPaused)
                                         transport.sendTelemetry(headsetConnected: intercom.headsetConnected, mode: intercom.mode, videoPaused: nextPaused)
@@ -243,7 +243,7 @@ struct CameraView: View {
                                     .foregroundColor(camera.videoPaused ? .black : .white)
                                     .clipShape(Capsule())
 
-                                    Button("👍 COPY") {
+                                    Button("COPY") {
                                         transport.sendCueAck(transport.activeCue?.cue ?? "READY")
                                     }
                                     .font(.caption2.bold())
@@ -252,7 +252,7 @@ struct CameraView: View {
                                     .foregroundColor(.white)
                                     .clipShape(Capsule())
 
-                                    Text(intercom.isPttActive ? "TALK..." : "🎙 PTT")
+                                    Text(intercom.isPttActive ? "TALK..." : "PTT")
                                         .font(.caption2.bold())
                                         .frame(width: 72, height: 36)
                                         .background(intercom.isPttActive ? Color.red : Color.orange)

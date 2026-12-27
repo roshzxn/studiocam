@@ -190,19 +190,19 @@ inline const char* studiocam_browser_controller_html() {
       </div>
     </div>
     <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
-      <span id="wsBadge" class="pill warn">● CONNECTING</span>
-      <a href="/" class="pill cyan">📷 Open Camera</a>
-      <button id="fullBtn" class="pill" onclick="toggleFullscreen()">⛶ FULL</button>
+      <span id="wsBadge" class="pill warn"><span class="dot" style="background:var(--amber);"></span>CONNECTING</span>
+      <a href="/" class="pill cyan">Open Camera</a>
+      <button id="fullBtn" class="pill" onclick="toggleFullscreen()">FULL</button>
     </div>
   </div>
 
   <div class="pgm-strip">
     <div class="status-box"><span class="dot red"></span>PGM: <span id="pgmLbl">--</span></div>
     <div class="status-box"><span class="dot green"></span>PVW: <span id="pvwLbl">--</span></div>
-    <button id="studioBtn" class="pill" onclick="sendObsCmd('toggle_studio_mode')">🎛 Studio Mode: OFF</button>
-    <button id="cutBtn" class="pill gold" onclick="sendObsCmd('transition')">⚡ CUT / TRANS</button>
-    <button id="streamBtn" class="pill" onclick="toggleStream()">📡 Stream: OFF</button>
-    <button id="recBtn" class="pill" onclick="toggleRec()">⏺ Rec: OFF</button>
+    <button id="studioBtn" class="pill" onclick="sendObsCmd('toggle_studio_mode')">Studio Mode: OFF</button>
+    <button id="cutBtn" class="pill gold" onclick="sendObsCmd('transition')">CUT / TRANS</button>
+    <button id="streamBtn" class="pill" onclick="toggleStream()">Stream: OFF</button>
+    <button id="recBtn" class="pill" onclick="toggleRec()">Rec: OFF</button>
   </div>
 
   <div class="grid">
@@ -231,7 +231,7 @@ inline const char* studiocam_browser_controller_html() {
       <div id="camsList" class="cams-list">
         <div class="empty-state">
           No cameras paired yet.<br/>
-          Open <strong>📷 Open Camera</strong> on any phone or browser tab.
+          Open <strong>Open Camera</strong> on any phone or browser tab.
         </div>
       </div>
     </div>
@@ -240,19 +240,19 @@ inline const char* studiocam_browser_controller_html() {
   <div class="ptt-dock">
     <div class="ptt-inner">
       <select id="targetSelect" class="sel-box" onchange="selectedDeviceId=this.value;renderCameras()"></select>
-      <button id="pttBtn" class="ptt-btn">🎙 HOLD TO TALK (SPACE)</button>
-      <button id="latchBtn" class="pill" onclick="toggleLatch()">🔒 LATCH</button>
+      <button id="pttBtn" class="ptt-btn">HOLD TO TALK (SPACE)</button>
+      <button id="latchBtn" class="pill" onclick="toggleLatch()">LATCH</button>
       <div class="vu-wrap"><div class="vu-bar" id="vuBar"></div></div>
-      <button id="ifbBtn" class="pill pvw" onclick="toggleMonitor()">🔊 MONITOR ON</button>
+      <button id="ifbBtn" class="pill pvw" onclick="toggleMonitor()">MONITOR ON</button>
     </div>
   </div>
 
-<div id="pinModal" style="display:none;position:fixed;inset:0;z-index:99;background:rgba(0,0,0,.85);align-items:center;justify-content:center;">
-  <div style="background:#0f172a;border:1px solid #334155;border-radius:12px;padding:20px;max-width:320px;">
-    <strong>Pairing PIN</strong>
-    <p class="sub">Shown in the OBS StudioCam dock.</p>
+<div id="pinModal" style="display:none;position:fixed;inset:0;z-index:99;background:rgba(5,7,12,.9);align-items:center;justify-content:center;padding:20px;">
+  <div class="card" style="width:min(360px,100%);gap:10px;">
+    <strong style="font-size:15px;">Pairing PIN Required</strong>
+    <p class="sub" style="margin:0;">Enter the Pairing PIN shown in the OBS StudioCam dock.</p>
     <input id="pinInput" class="field" placeholder="Pairing PIN" autocomplete="off" onkeydown="if(event.key==='Enter')submitPin()" />
-    <button class="pill" style="margin-top:10px;" onclick="submitPin()">Connect</button>
+    <button class="pill active" style="justify-content:center;" onclick="submitPin()">Connect</button>
   </div>
 </div>
 
@@ -337,8 +337,9 @@ inline const char* studiocam_browser_controller_html() {
       if (typeof ev.data === 'string') {
         const msg = JSON.parse(ev.data);
         if (msg.type === 'hello_ack') {
-          document.getElementById('wsBadge').className = 'pill pvw';
-          document.getElementById('wsBadge').textContent = '● OBS CONNECTED';
+          const b = document.getElementById('wsBadge');
+          b.className = 'pill pvw';
+          b.innerHTML = '<span class="dot green"></span>OBS CONNECTED';
           document.getElementById('connSub').textContent = location.host + ' • Director Link';
         } else if (msg.type === 'auth_error') {
           pinRejected = true;
@@ -356,11 +357,18 @@ inline const char* studiocam_browser_controller_html() {
     };
 
     ws.onclose = () => {
-      document.getElementById('wsBadge').className = 'pill warn';
-      document.getElementById('wsBadge').textContent = '⚠ RECONNECTING';
+      const b = document.getElementById('wsBadge');
+      b.className = 'pill warn';
+      b.innerHTML = '<span class="dot" style="background:var(--amber);"></span>RECONNECTING';
       // The page loaded but its WebSocket never opens: the certificate is not trusted yet
       if (!linkOpened && ++linkFails === 2 && location.protocol === 'https:') {
-        location.href = 'http://' + location.hostname + ':47474/controller?setup#pin=' + encodeURIComponent(pairingPin);
+        fetch('/health', { cache: 'no-store' })
+          .then(r => r.json())
+          .then(j => j.httpPort || 47474)
+          .catch(() => 47474)
+          .then((port) => {
+            location.href = 'http://' + location.hostname + ':' + port + '/controller?setup#pin=' + encodeURIComponent(pairingPin);
+          });
       }
       setTimeout(() => { if (!pinRejected && (!ws || ws.readyState > 1)) connectWs(); }, 1500);
     };
@@ -439,15 +447,15 @@ inline const char* studiocam_browser_controller_html() {
     document.getElementById('pvwLbl').textContent = roster.previewScene || roster.programScene || '--';
 
     const sBtn = document.getElementById('studioBtn');
-    sBtn.textContent = '🎛 Studio Mode: ' + (roster.studioMode ? 'ON' : 'OFF');
+    sBtn.textContent = 'Studio Mode: ' + (roster.studioMode ? 'ON' : 'OFF');
     sBtn.classList.toggle('active', !!roster.studioMode);
 
     const stBtn = document.getElementById('streamBtn');
-    stBtn.textContent = '📡 Stream: ' + (roster.streaming ? 'LIVE' : 'OFF');
+    stBtn.textContent = 'Stream: ' + (roster.streaming ? 'LIVE' : 'OFF');
     stBtn.classList.toggle('live', !!roster.streaming);
 
     const rcBtn = document.getElementById('recBtn');
-    rcBtn.textContent = '⏺ Rec: ' + (roster.recording ? 'RECORDING' : 'OFF');
+    rcBtn.textContent = 'Rec: ' + (roster.recording ? 'RECORDING' : 'OFF');
     rcBtn.classList.toggle('live', !!roster.recording);
 
     renderScenes();
@@ -487,7 +495,7 @@ inline const char* studiocam_browser_controller_html() {
 
       const title = document.createElement('div');
       title.className = 'scene-name';
-      title.textContent = (isLive ? '● ' : (isPvw ? '◐ ' : '')) + name;
+      title.textContent = name;
 
       const actions = document.createElement('div');
       actions.className = 'scene-actions';
@@ -517,12 +525,12 @@ inline const char* studiocam_browser_controller_html() {
     sel.innerHTML = '';
     const allOpt = document.createElement('option');
     allOpt.value = 'ALL';
-    allOpt.textContent = '🎙 Talk: ALL CAMERAS';
+    allOpt.textContent = 'Talk: ALL CAMERAS';
     sel.appendChild(allOpt);
     cams.forEach(c => {
       const opt = document.createElement('option');
       opt.value = c.deviceId;
-      opt.textContent = '🎙 #' + c.camId + ' ' + c.name;
+      opt.textContent = '#' + c.camId + ' ' + c.name;
       sel.appendChild(opt);
     });
     if (prev === 'ALL' || cams.some(c => c.deviceId === prev)) {
@@ -538,7 +546,7 @@ inline const char* studiocam_browser_controller_html() {
     const cams = roster.cameras || [];
     document.getElementById('camCountLbl').textContent = cams.length + (cams.length === 1 ? ' camera' : ' cameras');
     if (!cams.length) {
-      list.innerHTML = '<div class="empty-state">No cameras connected yet.<br/>Open <strong>📷 Open Camera</strong> on your phone or Chrome/Safari tab.</div>';
+      list.innerHTML = '<div class="empty-state">No cameras connected yet.<br/>Open <strong>Open Camera</strong> on your phone or Chrome/Safari tab.</div>';
       return;
     }
     list.innerHTML = '';
@@ -557,14 +565,14 @@ inline const char* studiocam_browser_controller_html() {
       const tBadge = document.createElement('span');
       const tally = c.videoPaused ? 'paused' : (c.tally || 'standby');
       tBadge.className = 'badge ' + (tally === 'program' ? 'live' : (tally === 'preview' ? 'pvw' : (tally === 'paused' ? 'paused' : '')));
-      tBadge.textContent = tally === 'program' ? '● ON AIR' : (tally === 'preview' ? '◐ PVW' : (tally === 'paused' ? '⏸ PAUSED' : 'STANDBY'));
+      tBadge.textContent = tally === 'program' ? 'ON AIR' : (tally === 'preview' ? 'PVW' : (tally === 'paused' ? 'PAUSED' : 'STANDBY'));
       badges.appendChild(tBadge);
 
       if (c.headsetConnected) {
         const hb = document.createElement('span');
         hb.className = 'badge';
         hb.style.background = '#064e3b'; hb.style.color = '#6ee7b7';
-        hb.textContent = '🎧 IFB';
+        hb.textContent = 'IFB';
         badges.appendChild(hb);
       }
 
@@ -580,12 +588,12 @@ inline const char* studiocam_browser_controller_html() {
 
       const addBtn = document.createElement('button');
       addBtn.className = 'mini-btn pvw-btn';
-      addBtn.textContent = '➕ Add to Scene';
+      addBtn.textContent = '+ Add to Scene';
       addBtn.onclick = () => sendObsCmd('add_camera_to_scene', { deviceId: c.deviceId });
 
       const talkBtn = document.createElement('button');
       talkBtn.className = 'mini-btn' + (selectedDeviceId === c.deviceId ? ' on' : '');
-      talkBtn.textContent = '🎙 Talk';
+      talkBtn.textContent = 'Talk';
       talkBtn.onclick = () => {
         selectedDeviceId = c.deviceId;
         document.getElementById('targetSelect').value = c.deviceId;
@@ -594,7 +602,7 @@ inline const char* studiocam_browser_controller_html() {
 
       const pauseBtn = document.createElement('button');
       pauseBtn.className = 'mini-btn' + (c.videoPaused ? ' on' : '');
-      pauseBtn.textContent = c.videoPaused ? '▶ Resume' : '⏸ Pause';
+      pauseBtn.textContent = c.videoPaused ? 'Resume' : 'Pause';
       pauseBtn.onclick = () => sendJson({ type: 'cam_set', targetDeviceId: c.deviceId, paused: !c.videoPaused });
 
       ctrls.appendChild(addBtn);
@@ -698,7 +706,7 @@ inline const char* studiocam_browser_controller_html() {
     pttActive = true;
     const btn = document.getElementById('pttBtn');
     btn.classList.add('active');
-    btn.textContent = '🔴 TALKING LIVE...';
+    btn.textContent = 'TALKING LIVE...';
     sendJson({ type: 'director_cue', targetDeviceId: selectedDeviceId || 'ALL', from: 'Controller', cue: '', pttActive: true });
     try {
       const mstream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
@@ -765,7 +773,7 @@ inline const char* studiocam_browser_controller_html() {
     document.getElementById('latchBtn').classList.remove('active');
     const btn = document.getElementById('pttBtn');
     btn.classList.remove('active');
-    btn.textContent = '🎙 HOLD TO TALK (SPACE)';
+    btn.textContent = 'HOLD TO TALK (SPACE)';
     document.getElementById('vuBar').style.width = '0%';
     sendJson({ type: 'director_cue', targetDeviceId: selectedDeviceId || 'ALL', from: 'Controller', cue: '', pttActive: false });
     if (micProc) {
@@ -806,7 +814,7 @@ inline const char* studiocam_browser_controller_html() {
     monitorOn = !monitorOn;
     const b = document.getElementById('ifbBtn');
     b.className = 'pill ' + (monitorOn ? 'pvw' : 'warn');
-    b.textContent = monitorOn ? '🔊 MONITOR ON' : '🔇 MONITOR OFF';
+    b.textContent = monitorOn ? 'MONITOR ON' : 'MONITOR OFF';
   };
 
   function handleBinary(bytes) {
@@ -824,11 +832,11 @@ inline const char* studiocam_browser_controller_html() {
     const b = document.getElementById('ifbBtn');
     if (b) {
       b.className = 'pill live';
-      b.textContent = '🎙 CAM #' + srcId + ' TALKING';
+      b.textContent = 'CAM #' + srcId + ' TALKING';
       clearTimeout(b._t);
       b._t = setTimeout(() => {
         b.className = 'pill ' + (monitorOn ? 'pvw' : 'warn');
-        b.textContent = monitorOn ? '🔊 MONITOR ON' : '🔇 MONITOR OFF';
+        b.textContent = monitorOn ? 'MONITOR ON' : 'MONITOR OFF';
       }, 450);
     }
     const pcmBytes = si.subarray(18);
@@ -846,6 +854,17 @@ inline const char* studiocam_browser_controller_html() {
     srcNode.start(nextAudioTime);
     nextAudioTime += abuf.duration;
   }
+
+  function updateFullBtn() {
+    const isFs = !!(document.fullscreenElement || document.webkitFullscreenElement);
+    const fb = document.getElementById('fullBtn');
+    if (fb) {
+      fb.textContent = isFs ? 'EXIT' : 'FULL';
+      fb.classList.toggle('gold', isFs);
+    }
+  }
+  document.addEventListener('fullscreenchange', updateFullBtn);
+  document.addEventListener('webkitfullscreenchange', updateFullBtn);
 
   window.toggleFullscreen = () => {
     const el = document.documentElement;

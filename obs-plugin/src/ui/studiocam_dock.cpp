@@ -68,6 +68,10 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         "QCheckBox { spacing: 6px; color: #CBD5E1; background: transparent; }"
         "QSlider::groove:horizontal { height: 5px; background: #070A0F; border-radius: 2px; border: 1px solid #1E293B; }"
         "QSlider::handle:horizontal { width: 13px; height: 13px; margin: -5px 0; border-radius: 6px; background: #FACC15; border: 1px solid #090C12; }"
+        "QScrollBar:vertical { width: 7px; background: #090C12; margin: 0; }"
+        "QScrollBar::handle:vertical { background: #263145; border-radius: 3px; min-height: 24px; }"
+        "QScrollBar::handle:vertical:hover { background: #38BDF8; }"
+        "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0; }"
     );
 
     auto* outer = new QVBoxLayout(this);
@@ -84,8 +88,9 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     brand_row->setContentsMargins(10, 7, 10, 7);
     brand_row->setSpacing(6);
 
-    auto* brand_dot = new QLabel("●", brand_bar);
-    brand_dot->setStyleSheet("color: #EF4444; font-size: 13px; background: transparent;");
+    auto* brand_dot = new QLabel(brand_bar);
+    brand_dot->setFixedSize(8, 8);
+    brand_dot->setStyleSheet("background: #EF4444; border-radius: 4px; border: none;");
     auto* brand_title = new QLabel("STUDIOCAM", brand_bar);
     brand_title->setStyleSheet("color: #F8FAFC; font-size: 13px; font-weight: 900; letter-spacing: 1px; background: transparent;");
     auto* pro_tag = new QLabel("OBS PRO", brand_bar);
@@ -134,9 +139,10 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     alert_label_ = new QLabel(alert_frame_);
     alert_label_->setWordWrap(true);
     alert_label_->setStyleSheet("background: transparent; font-weight: 700;");
-    alert_dismiss_btn_ = new QPushButton("✕", alert_frame_);
+    alert_dismiss_btn_ = new QPushButton("x", alert_frame_);
     alert_dismiss_btn_->setFixedSize(20, 20);
-    alert_dismiss_btn_->setStyleSheet("background: rgba(0,0,0,0.3); border: none; border-radius: 10px; padding: 0;");
+    alert_dismiss_btn_->setToolTip("Dismiss alert");
+    alert_dismiss_btn_->setStyleSheet("background: rgba(0,0,0,0.3); border: none; border-radius: 10px; padding: 0; font-size: 11px;");
     connect(alert_dismiss_btn_, &QPushButton::clicked, this, [this]() { alert_frame_->setVisible(false); });
     alert_row->addWidget(alert_label_, 1);
     alert_row->addWidget(alert_dismiss_btn_);
@@ -183,8 +189,8 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         }
         showAlert(AlertSeverity::Info, QString("Copied Pairing PIN (%1) to clipboard").arg(pin_edit_->text()));
     });
-    auto* pin_regen_btn = new QPushButton("↻", cam_sec);
-    pin_regen_btn->setFixedWidth(26);
+    auto* pin_regen_btn = new QPushButton("New", cam_sec);
+    pin_regen_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
     pin_regen_btn->setToolTip("Generate new random 6-digit Pairing PIN");
     connect(pin_regen_btn, &QPushButton::clicked, this, [this]() {
         QString next = QString::fromStdString(CameraHub::instance().regenerate_director_pin());
@@ -246,7 +252,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     auto* web_row = new QHBoxLayout();
     web_row->setSpacing(5);
     const QString web_url = BrowserCamServer::instance().lan_url("");
-    browser_url_lbl_ = new QLabel(QString("📷 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
+    browser_url_lbl_ = new QLabel(QString("Cam: %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
     browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
     browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
@@ -257,12 +263,13 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
         showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
     });
-    auto* web_open_btn = new QPushButton("Open Cam", cam_sec);
+    auto* web_open_btn = new QPushButton("Open", cam_sec);
     web_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    web_open_btn->setToolTip("Open Browser Camera locally");
     connect(web_open_btn, &QPushButton::clicked, this, []() {
         QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/").arg(BrowserCamServer::instance().http_port()) + pin_fragment()));
     });
-    auto* web_qr_btn = new QPushButton("📱 QR", cam_sec);
+    auto* web_qr_btn = new QPushButton("QR", cam_sec);
     web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
     web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
     connect(web_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
@@ -276,7 +283,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
 
     auto* ctrl_row = new QHBoxLayout();
     ctrl_row->setSpacing(5);
-    auto* ctrl_lbl = new QLabel(QString("🎛 Controller: http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()), cam_sec);
+    auto* ctrl_lbl = new QLabel(QString("Ctrl: http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()), cam_sec);
     ctrl_lbl->setStyleSheet("color: #A7F3D0; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
     ctrl_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
     auto* ctrl_copy_btn = new QPushButton("Copy", cam_sec);
@@ -286,12 +293,13 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
         showAlert(AlertSeverity::Info, QString("Copied Browser Controller URL: %1").arg(u));
     });
-    auto* ctrl_open_btn = new QPushButton("Open Ctrl", cam_sec);
+    auto* ctrl_open_btn = new QPushButton("Open", cam_sec);
     ctrl_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #065F46; border-color: #10B981;");
+    ctrl_open_btn->setToolTip("Open Browser Controller locally");
     connect(ctrl_open_btn, &QPushButton::clicked, this, []() {
         QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()) + pin_fragment()));
     });
-    auto* ctrl_qr_btn = new QPushButton("📱 QR", cam_sec);
+    auto* ctrl_qr_btn = new QPushButton("QR", cam_sec);
     ctrl_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
     connect(ctrl_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
         showQrPopup("Scan to Open Browser Controller", "/controller");
@@ -311,7 +319,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     add_scene_btn_->setStyleSheet("background: #1D4ED8; border-color: #3B82F6;");
     connect(add_scene_btn_, &QPushButton::clicked, this, &StudioCamDock::onAddToSceneClicked);
 
-    ping_alert_btn_ = new QPushButton("🔔 Alert Phone", cam_sec);
+    ping_alert_btn_ = new QPushButton("Alert Phone", cam_sec);
     ping_alert_btn_->setStyleSheet("background: #B45309; border-color: #F59E0B;");
     connect(ping_alert_btn_, &QPushButton::clicked, this, &StudioCamDock::onAlertCamClicked);
 
@@ -339,8 +347,8 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         }
     });
 
-    auto* refresh_audio_btn = new QPushButton("↻", icom_card);
-    refresh_audio_btn->setFixedWidth(28);
+    auto* refresh_audio_btn = new QPushButton("Refresh", icom_card);
+    refresh_audio_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
     refresh_audio_btn->setToolTip("Refresh Microphones & Headsets");
     connect(refresh_audio_btn, &QPushButton::clicked, this, &StudioCamDock::onRefreshAudioClicked);
 
@@ -435,7 +443,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     icom_layout->addWidget(tx_meter_);
 
     auto* ptt_row = new QHBoxLayout();
-    ptt_btn_ = new QPushButton("🎙 HOLD TO TALK (PTT)", icom_card);
+    ptt_btn_ = new QPushButton("HOLD TO TALK (PTT)", icom_card);
     ptt_btn_->setStyleSheet("background: #D97706; border-color: #FBBF24; padding: 10px; font-weight: 800;");
     connect(ptt_btn_, &QPushButton::pressed, this, &StudioCamDock::onPttPressed);
     connect(ptt_btn_, &QPushButton::released, this, &StudioCamDock::onPttReleased);
@@ -611,9 +619,9 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     connect(&CameraHub::instance(), &CameraHub::rosterUpdated, this, &StudioCamDock::refreshRoster);
     connect(&CameraHub::instance(), &CameraHub::cameraPauseChanged, this, [this](const QString& name, bool paused) {
         if (paused) {
-            showAlert(AlertSeverity::Warning, QString("⏸ %1 PAUSED (source deactivated in OBS)").arg(name));
+            showAlert(AlertSeverity::Warning, QString("%1 PAUSED (source deactivated in OBS)").arg(name));
         } else {
-            showAlert(AlertSeverity::Success, QString("▶ %1 RESUMED (source activated in OBS)").arg(name));
+            showAlert(AlertSeverity::Success, QString("%1 RESUMED (source activated in OBS)").arg(name));
         }
     });
     connect(&CameraHub::instance(), &CameraHub::cueAcknowledged, this, [this](const QString& dev, const QString& cue) {
@@ -622,12 +630,12 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         if (CameraHub::instance().find_camera_by_device(dev.toStdString(), rec)) {
             label = QString::fromStdString(rec.name);
         }
-        const QString txt = QString("👍 COPY from %1: %2").arg(label, cue);
+        const QString txt = QString("COPY from %1: %2").arg(label, cue);
         rx_label_->setText(txt);
         showAlert(AlertSeverity::Success, txt);
     });
     connect(&IntercomEngine::instance(), &IntercomEngine::rxActivityChanged, this, [this](bool, uint32_t src_id) {
-        const QString txt = QString("🎙 INCOMING PTT from Cam #%1").arg(src_id);
+        const QString txt = QString("INCOMING PTT from Cam #%1").arg(src_id);
         rx_label_->setText(txt);
         showAlert(AlertSeverity::Warning, txt);
     });
@@ -685,10 +693,10 @@ void StudioCamDock::onTransitionClicked() {
 void StudioCamDock::updatePttVisuals(bool transmitting) {
     if (transmitting) {
         ptt_btn_->setStyleSheet("background: #DC2626; border-color: #FCA5A5; padding: 10px; font-weight: 800;");
-        ptt_btn_->setText("🎙 TRANSMITTING ON AIR/IFB...");
+        ptt_btn_->setText("TRANSMITTING ON AIR/IFB...");
     } else {
         ptt_btn_->setStyleSheet("background: #D97706; border-color: #FBBF24; padding: 10px; font-weight: 800;");
-        ptt_btn_->setText("🎙 HOLD TO TALK (PTT)");
+        ptt_btn_->setText("HOLD TO TALK (PTT)");
     }
 }
 
@@ -750,11 +758,11 @@ void StudioCamDock::rebuildCameraCards() {
         QString tally_fg = "#CBD5E1";
         if (st.state == TallyState::Program) {
             tally_color = "#EF4444";
-            tally_text = "● LIVE";
+            tally_text = "LIVE";
             tally_fg = "#FFFFFF";
         } else if (st.state == TallyState::Preview) {
             tally_color = "#00E676";
-            tally_text = "◐ PREVIEW";
+            tally_text = "PREVIEW";
             tally_fg = "#000000";
         }
 
@@ -779,7 +787,7 @@ void StudioCamDock::rebuildCameraCards() {
         connect(name_btn, &QPushButton::clicked, this, [this, dev_id]() { selectCamera(dev_id); });
 
         const uint32_t cid = c.cam_id;
-        auto* add_btn = new QPushButton("➕ Scene", card);
+        auto* add_btn = new QPushButton("+ Scene", card);
         add_btn->setFixedHeight(20);
         add_btn->setToolTip("Add this camera directly to the current OBS scene and link tally");
         add_btn->setStyleSheet("background: #065F46; color: #ECFDF5; border: 1px solid #10B981; border-radius: 9px; padding: 1px 7px; font-size: 10px; font-weight: 700;");
@@ -846,7 +854,7 @@ void StudioCamDock::rebuildCameraCards() {
             refreshRoster();
         });
 
-        auto* talk_pick_btn = new QPushButton("🎙 Talk", card);
+        auto* talk_pick_btn = new QPushButton("Talk", card);
         talk_pick_btn->setFixedHeight(20);
         talk_pick_btn->setStyleSheet("background: #1E293B; border: 1px solid #334155; border-radius: 9px; padding: 1px 7px; font-size: 10px;");
         connect(talk_pick_btn, &QPushButton::clicked, this, [this, dev_id, cid]() {
@@ -855,7 +863,7 @@ void StudioCamDock::rebuildCameraCards() {
             if (idx >= 0) target_combo_->setCurrentIndex(idx);
         });
 
-        auto* tally_badge = new QLabel(c.video_paused ? "⏸ PAUSED" : tally_text, card);
+        auto* tally_badge = new QLabel(c.video_paused ? "PAUSED" : tally_text, card);
         tally_badge->setStyleSheet(QString("background: %1; color: %2; padding: 2px 7px; border-radius: 9px; font-size: 10px; font-weight: 800;")
             .arg(c.video_paused ? "#F59E0B" : tally_color, c.video_paused ? "#000000" : tally_fg));
 
@@ -866,11 +874,11 @@ void StudioCamDock::rebuildCameraCards() {
         cv->addLayout(row1);
 
         auto* row2 = new QHBoxLayout();
-        QString hs = c.headset_connected ? "🎧 Ear Ready" : "🔇 Cues Only";
+        QString hs = c.headset_connected ? "IFB Ready" : "Cues Only";
         QString hs_col = c.headset_connected ? "#10B981" : "#F59E0B";
         QString bat_col = (c.battery_pct >= 0 && c.battery_pct <= 20) ? "#EF4444" : "#94A3B8";
-        QString src_tag = c.source_name.empty() ? "Unlinked" : QString("🔗 %1").arg(QString::fromStdString(c.source_name));
-        auto* meta = new QLabel(QString("<span style='color:%1;font-weight:700;'>%2</span> • %3 • <span style='color:%4;'>🔋 %5%</span> • %6 • %7")
+        QString src_tag = c.source_name.empty() ? "Unlinked" : QString("Source: %1").arg(QString::fromStdString(c.source_name));
+        auto* meta = new QLabel(QString("<span style='color:%1;font-weight:700;'>%2</span> • %3 • <span style='color:%4;'>Bat %5%</span> • %6 • %7")
             .arg(hs_col, hs, src_tag, bat_col)
             .arg(c.battery_pct)
             .arg(QString::fromStdString(c.thermal))
@@ -893,7 +901,7 @@ void StudioCamDock::refreshRoster() {
     host_badge_->setText(QString("LAN %1:47471").arg(lan));
     if (browser_url_lbl_) {
         const QString web_url = BrowserCamServer::instance().lan_url("");
-        browser_url_lbl_->setText(QString("🌐 %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
+        browser_url_lbl_->setText(QString("Cam: %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
     }
     const auto cams = CameraHub::instance().cameras();
     const auto snap = TallyEngine::instance().snapshot();
@@ -902,7 +910,7 @@ void StudioCamDock::refreshRoster() {
 
     if (snap.streaming || snap.recording) {
         QString air = snap.streaming ? "ON AIR" : "REC";
-        tally_banner_->setText(QString("● %1 • PGM: %2  |  PVW: %3")
+        tally_banner_->setText(QString("%1 • PGM: %2  |  PVW: %3")
             .arg(air,
                  QString::fromStdString(snap.program_scene),
                  snap.studio_mode ? QString::fromStdString(snap.preview_scene) : "Off"));
@@ -932,21 +940,21 @@ void StudioCamDock::refreshRoster() {
             static_cast<uint>(c.cam_id));
 
         if (c.battery_pct >= 0 && c.battery_pct <= 15) {
-            showAlert(AlertSeverity::Critical, QString("⚠ LOW BATTERY: %1 at %2%!").arg(QString::fromStdString(c.name)).arg(c.battery_pct));
+            showAlert(AlertSeverity::Critical, QString("LOW BATTERY: %1 at %2%!").arg(QString::fromStdString(c.name)).arg(c.battery_pct));
         } else if (c.thermal != "nominal" && !c.thermal.empty()) {
-            showAlert(AlertSeverity::Critical, QString("🔥 THERMAL ALERT: %1 (%2)").arg(QString::fromStdString(c.name), QString::fromStdString(c.thermal)));
+            showAlert(AlertSeverity::Critical, QString("THERMAL ALERT: %1 (%2)").arg(QString::fromStdString(c.name), QString::fromStdString(c.thermal)));
         } else if (!known_devices_.count(c.device_id)) {
             if (!c.headset_connected) {
-                showAlert(AlertSeverity::Warning, QString("🔇 %1 connected WITHOUT headset (cues-only)").arg(QString::fromStdString(c.name)));
+                showAlert(AlertSeverity::Warning, QString("%1 connected WITHOUT headset (cues-only)").arg(QString::fromStdString(c.name)));
             } else {
-                showAlert(AlertSeverity::Info, QString("📷 %1 connected (🎧 Headset ready)").arg(QString::fromStdString(c.name)));
+                showAlert(AlertSeverity::Info, QString("%1 connected (Headset ready)").arg(QString::fromStdString(c.name)));
             }
         }
     }
 
     for (const auto& old_dev : known_devices_) {
         if (!current_devs.count(old_dev)) {
-            showAlert(AlertSeverity::Critical, QString("⚠ CAMERA DISCONNECTED: %1").arg(QString::fromStdString(old_dev)));
+            showAlert(AlertSeverity::Critical, QString("CAMERA DISCONNECTED: %1").arg(QString::fromStdString(old_dev)));
         }
     }
     known_devices_ = std::move(current_devs);
@@ -1237,7 +1245,7 @@ void StudioCamDock::onCustomCueSend() {
 void StudioCamDock::onAlertCamClicked() {
     std::string target = selected_device_id_.empty() ? "ALL" : selected_device_id_;
     CameraHub::instance().send_director_cue(target, "OBS ALERT", "LOOK AT MONITOR / CHECK TALLY", true);
-    showAlert(AlertSeverity::Warning, "🔔 Sent urgent alert + vibration to camera");
+    showAlert(AlertSeverity::Warning, "Sent urgent alert + vibration to camera");
 }
 
 } // namespace studiocam

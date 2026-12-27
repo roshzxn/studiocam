@@ -242,10 +242,10 @@ class MainActivity : AppCompatActivity() {
         val appLogoTop = StudioCamLogoView(this).apply {
             layoutParams = LinearLayout.LayoutParams(dp(24), dp(24))
         }
-        hubStatsPill = makePillButton("● $currentHubHost • 1080p • ${readBatteryPct()}%", "#CC0B0F17", Color.parseColor("#F59E0B"), "#475569", mono = true, padH = 11, padV = 6).apply {
+        hubStatsPill = makePillButton("$currentHubHost • 1080p • ${readBatteryPct()}%", "#CC0B0F17", Color.parseColor("#F59E0B"), "#475569", mono = true, padH = 11, padV = 6).apply {
             setOnClickListener { showHubDialog() }
         }
-        headsetPill = makePillButton("🔇 MUTED", "#E6F59E0B", Color.BLACK, null, padH = 9, padV = 6).apply {
+        headsetPill = makePillButton("MUTED", "#E6F59E0B", Color.BLACK, null, padH = 9, padV = 6).apply {
             setOnClickListener {
                 intercom.allowSpeakerOverride = !intercom.allowSpeakerOverride
                 refreshHeadsetBadge(intercom.headsetConnected)
@@ -278,7 +278,7 @@ class MainActivity : AppCompatActivity() {
         dimBtn = makePillButton("DIM", "#CC111622", Color.WHITE, "#334155", padH = 9, padV = 6).apply {
             setOnClickListener { toggleDimMode(true) }
         }
-        proBtn = makePillButton("⚙ PRO", "#CC1E293B", Color.parseColor("#FACC15"), "#FACC15", padH = 10, padV = 6).apply {
+        proBtn = makePillButton("PRO", "#CC1E293B", Color.parseColor("#FACC15"), "#FACC15", padH = 10, padV = 6).apply {
             setOnClickListener {
                 proPanel.visibility = if (proPanel.visibility == View.VISIBLE) View.GONE else View.VISIBLE
             }
@@ -326,7 +326,7 @@ class MainActivity : AppCompatActivity() {
             typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.BOLD)
             textSize = 14f
         }
-        val ackBtn = makePillButton("👍 COPY", "#111827", Color.WHITE, null).apply {
+        val ackBtn = makePillButton("COPY", "#111827", Color.WHITE, null).apply {
             setOnClickListener {
                 transport.sendCueAck(lastCue)
                 cueBanner.visibility = View.GONE
@@ -362,7 +362,7 @@ class MainActivity : AppCompatActivity() {
             leftRail.addView(btn, leftItemLp())
             leftRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(5)))
         }
-        torchBtn = makePillButton("⚡ LED", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 5, padV = 7).apply {
+        torchBtn = makePillButton("LED", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 5, padV = 7).apply {
             setOnClickListener {
                 val on = cameraEngine.toggleTorch()
                 background = pillBg(if (on) "#FACC15" else "#161E2E", "#28FFFFFF")
@@ -371,7 +371,7 @@ class MainActivity : AppCompatActivity() {
         }
         leftRail.addView(torchBtn, leftItemLp())
         leftRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(5)))
-        gridCycleBtn = makePillButton("⊞ Off", "#161E2E", Color.parseColor("#38BDF8"), "#38BDF8", textSp = 10f, padH = 5, padV = 7).apply {
+        gridCycleBtn = makePillButton("GRID: Off", "#161E2E", Color.parseColor("#38BDF8"), "#38BDF8", textSp = 10f, padH = 5, padV = 7).apply {
             setOnClickListener { cycleGridGuide() }
         }
         leftRail.addView(gridCycleBtn, leftItemLp())
@@ -387,11 +387,11 @@ class MainActivity : AppCompatActivity() {
         rightRailView = rightRail
         val rightItemLp = { LinearLayout.LayoutParams(dp(86), -2) }
 
-        lockBtn = makePillButton("🔓 AE", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 6, padV = 7).apply {
+        lockBtn = makePillButton("AE", "#161E2E", Color.WHITE, "#28FFFFFF", textSp = 10f, padH = 6, padV = 7).apply {
             setOnClickListener {
                 val next = !cameraEngine.aeAfLocked
                 cameraEngine.setAeAfLocked(next)
-                text = if (next) "🔒 LOCK" else "🔓 AE"
+                text = if (next) "LOCK" else "AE"
                 background = pillBg(if (next) "#FACC15" else "#161E2E", "#28FFFFFF")
                 setTextColor(if (next) Color.BLACK else Color.WHITE)
             }
@@ -399,13 +399,13 @@ class MainActivity : AppCompatActivity() {
         rightRail.addView(lockBtn, rightItemLp())
         rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        pauseBtn = makePillButton("⏸ PAUSE", "#1E293B", Color.WHITE, "#475569", textSp = 10f, padH = 6, padV = 8).apply {
+        pauseBtn = makePillButton("PAUSE", "#1E293B", Color.WHITE, "#475569", textSp = 10f, padH = 6, padV = 8).apply {
             setOnClickListener { togglePauseVideo() }
         }
         rightRail.addView(pauseBtn, rightItemLp())
         rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        copyQuickBtn = makePillButton("👍 COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 10f, padH = 6, padV = 8).apply {
+        copyQuickBtn = makePillButton("COPY", "#1D4ED8", Color.WHITE, "#60A5FA", textSp = 10f, padH = 6, padV = 8).apply {
             setOnClickListener {
                 transport.sendCueAck(lastCue.ifEmpty { "READY" })
                 cueBanner.visibility = View.GONE
@@ -415,17 +415,17 @@ class MainActivity : AppCompatActivity() {
         rightRail.addView(copyQuickBtn, rightItemLp())
         rightRail.addView(Space(this), LinearLayout.LayoutParams(0, dp(6)))
 
-        pttBtn = makePillButton("🎙 PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 6, padV = 10).apply {
+        pttBtn = makePillButton("PTT", "#D97706", Color.WHITE, "#FBBF24", textSp = 11f, padH = 6, padV = 10).apply {
             setOnTouchListener { v, ev ->
                 when (ev.action) {
                     MotionEvent.ACTION_DOWN -> {
                         intercom.setPttActive(true)
-                        (v as TextView).text = "🔴 TALK"
+                        (v as TextView).text = "TALK"
                         v.background = pillBg("#FF1E2D", "#FCA5A5")
                     }
                     MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                         intercom.setPttActive(false)
-                        (v as TextView).text = "🎙 PTT"
+                        (v as TextView).text = "PTT"
                         v.background = pillBg("#D97706", "#FBBF24")
                     }
                 }
@@ -508,7 +508,7 @@ class MainActivity : AppCompatActivity() {
             textSize = 11f
             gravity = Gravity.CENTER
         }
-        val resumePill = makePillButton("▶ TURN CAMERA BACK ON", "#E610B981", Color.BLACK, "#6EE7B7", textSp = 12f, padH = 16, padV = 9).apply {
+        val resumePill = makePillButton("TURN CAMERA BACK ON", "#E610B981", Color.BLACK, "#6EE7B7", textSp = 12f, padH = 16, padV = 9).apply {
             setOnClickListener { togglePauseVideo() }
         }
         pauseCard.addView(pauseLogo)
@@ -606,7 +606,7 @@ class MainActivity : AppCompatActivity() {
         val modes = ViewfinderGridView.GuideMode.values()
         val next = modes[(gridView.guideMode.ordinal + 1) % modes.size]
         gridView.guideMode = next
-        gridCycleBtn.text = "⊞ ${next.label}"
+        gridCycleBtn.text = if (next == ViewfinderGridView.GuideMode.NONE) "GRID: Off" else next.label
         gridView.visibility = if (next == ViewfinderGridView.GuideMode.NONE) View.GONE else View.VISIBLE
     }
 
@@ -685,12 +685,12 @@ class MainActivity : AppCompatActivity() {
         if (nextPaused) {
             torchBtn.background = pillBg("#161E2E", "#28FFFFFF")
             torchBtn.setTextColor(Color.WHITE)
-            pauseBtn.text = "▶ PLAY"
+            pauseBtn.text = "PLAY"
             pauseBtn.background = pillBg("#E610B981", "#6EE7B7")
             pauseBtn.setTextColor(Color.BLACK)
         } else {
             acquireKeepAwakeLocks()
-            pauseBtn.text = "⏸ PAUSE"
+            pauseBtn.text = "PAUSE"
             pauseBtn.background = pillBg("#1E293B", "#475569")
             pauseBtn.setTextColor(Color.WHITE)
         }
@@ -834,7 +834,7 @@ class MainActivity : AppCompatActivity() {
                 cameraEngine.resetToAuto()
                 zoomSeekBar?.progress = 0
                 evLabelView?.text = "EV +0.0"
-                lockBtn.text = "🔓 AE"
+                lockBtn.text = "AE"
                 lockBtn.background = pillBg("#161E2E", "#28FFFFFF"); lockBtn.setTextColor(Color.WHITE)
                 showZoomBadge(1.0f)
             }
@@ -914,15 +914,15 @@ class MainActivity : AppCompatActivity() {
     private fun refreshHeadsetBadge(hasEar: Boolean) {
         runOnUiThread {
             if (hasEar) {
-                headsetPill.text = "🎧 IFB"
+                headsetPill.text = "IFB"
                 headsetPill.background = pillBg("#E610B981", null)
                 headsetPill.setTextColor(Color.BLACK)
             } else if (intercom.allowSpeakerOverride) {
-                headsetPill.text = "🔊 SPK"
+                headsetPill.text = "SPK"
                 headsetPill.background = pillBg("#E6EF4444", null)
                 headsetPill.setTextColor(Color.WHITE)
             } else {
-                headsetPill.text = "🔇 MUTED"
+                headsetPill.text = "MUTED"
                 headsetPill.background = pillBg("#E6F59E0B", null)
                 headsetPill.setTextColor(Color.BLACK)
             }
@@ -932,7 +932,7 @@ class MainActivity : AppCompatActivity() {
     private fun refreshHubStatsPill() {
         val online = transport.isHubConnected
         val col = if (online) "#10B981" else "#F59E0B"
-        hubStatsPill.text = "● $hubStateLabel • $statsSuffix • ${readBatteryPct()}%"
+        hubStatsPill.text = "$hubStateLabel • $statsSuffix • ${readBatteryPct()}%"
         hubStatsPill.setTextColor(Color.parseColor(col))
         hubStatsPill.background = pillBg("#CC0B0F17", if (online) "#10B981" else "#475569")
     }
@@ -1063,7 +1063,7 @@ class MainActivity : AppCompatActivity() {
         transport.onConnectionLost = {
             runOnUiThread {
                 tallyFrame.tallyState = "lost"
-                tallyPill.text = "⚠ OBS LOST"
+                tallyPill.text = "OBS LOST"
                 tallyPill.background = pillBg("#B45309", "#FCD34D")
                 tallyPill.setTextColor(Color.WHITE)
                 lastTallyState = "lost"
@@ -1087,12 +1087,12 @@ class MainActivity : AppCompatActivity() {
                 when (state) {
                     "program" -> {
                         val air = if (onAir) "ON AIR" else "LIVE"
-                        tallyPill.text = "● $air • $pgm"
+                        tallyPill.text = "$air • $pgm"
                         tallyPill.background = pillBg("#FF1E2D", "#FCA5A5")
                         tallyPill.setTextColor(Color.WHITE)
                     }
                     "preview" -> {
-                        tallyPill.text = "◐ PVW • $pvw"
+                        tallyPill.text = "PVW • $pvw"
                         tallyPill.background = pillBg("#00E676", "#86EFAC")
                         tallyPill.setTextColor(Color.BLACK)
                     }
@@ -1190,11 +1190,7 @@ class MainActivity : AppCompatActivity() {
                 isPvw -> "#86EFAC"
                 else -> "#334155"
             }
-            val tag = when {
-                isLive -> "● $label"
-                isPvw -> "◐ $label"
-                else -> label
-            }
+            val tag = label
 
             val btn = makePillButton(tag, fill, fg, stroke, padH = 11, padV = 5)
             val gd = GestureDetector(this, object : GestureDetector.SimpleOnGestureListener() {
