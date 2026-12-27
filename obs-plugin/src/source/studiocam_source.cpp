@@ -64,6 +64,7 @@ struct StudioCamSource {
     std::condition_variable dec_cv;
     FFMpegDecoder* video_dec = nullptr;
     AVCodecID active_codec = AV_CODEC_ID_NONE;
+    bool got_keyframe = false;
     struct obs_source_frame2 obs_frame = {};
 };
 
@@ -478,8 +479,9 @@ static bool on_device_identified(StudioCamSource* s, const std::string& dev_id) 
     return true;
 }
 
-static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_flags, const uint8_t* data, size_t len) {
-    if (!s || !data || len == 0 || s->stop_flag.load() || !s->activated || s->video_paused.load()) return;
+// Returns false when the decoder cannot use this frame until it gets a keyframe
+static bool enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_flags, const uint8_t* data, size_t len) {
+    if (!s || !data || len == 0 || s->stop_flag.load() || !s->activated || s->video_paused.load()) return true;
 
     const uint8_t codec_bits = codec_flags & 0x0F;
     const bool is_keyframe = (codec_flags & FLAG_KEYFRAME) != 0;
@@ -489,6 +491,7 @@ static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_flag
 
     std::lock_guard<std::mutex> dlk(s->dec_mu);
     if (!s->video_dec || s->active_codec != want_codec) {
+        s->got_keyframe = false;
         delete s->video_dec;
         s->video_dec = new FFMpegDecoder();
         s->active_codec = want_codec;
@@ -497,9 +500,10 @@ static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_flag
             blog(LOG_WARNING, "[StudioCam] Failed to init FFmpeg decoder for codec %d", static_cast<int>(want_codec));
             delete s->video_dec;
             s->video_dec = nullptr;
-            return;
+            return true;
         }
     }
+    if (is_keyframe || want_codec == AV_CODEC_ID_MJPEG) s->got_keyframe = true;
 
     // Drop stale buffered backlog immediately on fresh keyframe / MJPEG so latency stays minimal
     if ((is_keyframe || want_codec == AV_CODEC_ID_MJPEG) && s->video_dec->decodeQueue.items.size() > 4) {
@@ -516,16 +520,18 @@ static void enqueue_decoded_video_payload(StudioCamSource* s, uint8_t codec_flag
         s->video_dec->push_ready_packet(dp);
         s->dec_cv.notify_one();
     }
+    return s->got_keyframe && !s->video_dec->catchup;
 }
 
-void push_browser_video_frame(
+bool push_browser_video_frame(
     const std::string& device_id,
     uint8_t codec_flags,
     const uint8_t* payload,
     size_t len,
     uint64_t /*pts_us*/)
 {
-    if (device_id.empty() || !payload || len == 0) return;
+    if (device_id.empty() || !payload || len == 0) return true;
+    bool decodable = true;
     std::string auto_bind_source_name;
     {
         std::lock_guard<std::mutex> lk(g_sources_mu);
@@ -533,7 +539,7 @@ void push_browser_video_frame(
         for (auto* src : g_sources) {
             if (!src || src->stop_flag.load()) continue;
             if (src->bound_device_id == device_id || src->device_id == device_id) {
-                enqueue_decoded_video_payload(src, codec_flags, payload, len);
+                if (!enqueue_decoded_video_payload(src, codec_flags, payload, len)) decodable = false;
                 matched_explicit = true;
             }
         }
@@ -548,7 +554,7 @@ void push_browser_video_frame(
                             auto_bind_source_name = sname;
                         }
                     }
-                    enqueue_decoded_video_payload(src, codec_flags, payload, len);
+                    if (!enqueue_decoded_video_payload(src, codec_flags, payload, len)) decodable = false;
                     break;
                 }
             }
@@ -557,6 +563,7 @@ void push_browser_video_frame(
     if (!auto_bind_source_name.empty()) {
         CameraHub::instance().bind_device_to_source(device_id, auto_bind_source_name);
     }
+    return decodable;
 }
 
 static void decode_loop(StudioCamSource* s) {
