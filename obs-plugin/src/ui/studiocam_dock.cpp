@@ -80,8 +80,9 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
 
     // 0. StudioCam Pro Broadcast Brand Header
     auto* brand_bar = new QFrame(this);
+    brand_bar->setObjectName("BrandBar");
     brand_bar->setStyleSheet(
-        "QFrame { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #111827, stop:1 #0F172A); "
+        "#BrandBar { background: qlineargradient(x1:0,y1:0,x2:1,y2:0, stop:0 #111827, stop:1 #0F172A); "
         "border: 1px solid #263145; border-radius: 8px; }"
     );
     auto* brand_row = new QHBoxLayout(brand_bar);
@@ -113,8 +114,9 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     // 1. Live Broadcast Tally Header + Studio Mode CUT/TRANSITION
     auto* tally_row = new QHBoxLayout();
     tally_row->setSpacing(6);
-    tally_banner_ = new QLabel("REHEARSAL • PGM: --", this);
+    tally_banner_ = new QLabel("STANDBY • PGM: --", this);
     tally_banner_->setAlignment(Qt::AlignCenter);
+    tally_banner_->setWordWrap(true);
     tally_banner_->setStyleSheet(
         "background: #161E2E; color: #F8FAFC; font-weight: 800; font-size: 11px; "
         "padding: 7px; border-radius: 7px; border: 1px solid #2A354B;"
@@ -151,6 +153,7 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     // 3. Scrollable Main Console
     auto* scroll = new QScrollArea(this);
     scroll->setWidgetResizable(true);
+    scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
     scroll->setFrameShape(QFrame::NoFrame);
     auto* body = new QWidget(scroll);
     auto* body_layout = new QVBoxLayout(body);
@@ -244,71 +247,110 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
         url_lbl->setWordWrap(true);
         url_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
         url_lbl->setStyleSheet("color: #38BDF8; font-family: monospace; font-size: 11px;");
+
+        auto* dlg_btns = new QHBoxLayout();
+        auto* dlg_copy = new QPushButton("Copy URL", dlg);
+        dlg_copy->setStyleSheet("background: #1D4ED8; border: 1px solid #3B82F6; border-radius: 6px; padding: 6px 12px; color: #FFFFFF; font-weight: 700;");
+        connect(dlg_copy, &QPushButton::clicked, dlg, [url]() {
+            if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(url);
+        });
+        auto* dlg_close = new QPushButton("Close", dlg);
+        dlg_close->setStyleSheet("background: #1A2233; border: 1px solid #2E3B52; border-radius: 6px; padding: 6px 12px; color: #F8FAFC; font-weight: 700;");
+        connect(dlg_close, &QPushButton::clicked, dlg, &QDialog::close);
+        dlg_btns->addWidget(dlg_copy, 1);
+        dlg_btns->addWidget(dlg_close);
+
         v->addWidget(img_lbl);
         v->addWidget(url_lbl);
+        v->addLayout(dlg_btns);
         dlg->show();
     };
 
-    auto* web_row = new QHBoxLayout();
-    web_row->setSpacing(5);
+    auto* web_box = new QFrame(cam_sec);
+    web_box->setObjectName("WebLinkBox");
+    web_box->setStyleSheet("#WebLinkBox { background: #0B101A; border: 1px solid #1E293B; border-radius: 6px; }");
+    auto* web_col = new QVBoxLayout(web_box);
+    web_col->setContentsMargins(8, 6, 8, 6);
+    web_col->setSpacing(4);
+
     const QString web_url = BrowserCamServer::instance().lan_url("");
-    browser_url_lbl_ = new QLabel(QString("Cam: %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), cam_sec);
+    browser_url_lbl_ = new QLabel(QString("%1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()), web_box);
+    browser_url_lbl_->setWordWrap(true);
     browser_url_lbl_->setStyleSheet("color: #38BDF8; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
     browser_url_lbl_->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
-    auto* web_copy_btn = new QPushButton("Copy", cam_sec);
-    web_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    auto* web_row = new QHBoxLayout();
+    web_row->setSpacing(5);
+    auto* web_tag = new QLabel("Camera URL", web_box);
+    web_tag->setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 700; background: transparent;");
+    auto* web_copy_btn = new QPushButton("Copy", web_box);
+    web_copy_btn->setStyleSheet("padding: 3px 9px; font-size: 10px;");
     connect(web_copy_btn, &QPushButton::clicked, this, [this]() {
         const QString u = BrowserCamServer::instance().lan_url();
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
         showAlert(AlertSeverity::Info, QString("Copied Browser Camera URL: %1").arg(u));
     });
-    auto* web_open_btn = new QPushButton("Open", cam_sec);
-    web_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    auto* web_open_btn = new QPushButton("Open", web_box);
+    web_open_btn->setStyleSheet("padding: 3px 9px; font-size: 10px;");
     web_open_btn->setToolTip("Open Browser Camera locally");
     connect(web_open_btn, &QPushButton::clicked, this, []() {
         QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/").arg(BrowserCamServer::instance().http_port()) + pin_fragment()));
     });
-    auto* web_qr_btn = new QPushButton("QR", cam_sec);
-    web_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
+    auto* web_qr_btn = new QPushButton("QR", web_box);
+    web_qr_btn->setStyleSheet("padding: 3px 9px; font-size: 10px; background: #1D4ED8; border-color: #3B82F6;");
     web_qr_btn->setToolTip("Show scannable QR code for iPhone Safari / Android Chrome");
     connect(web_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
         showQrPopup("Scan to Open Browser Camera", "/");
     });
-    web_row->addWidget(browser_url_lbl_, 1);
-    web_row->addWidget(web_copy_btn);
+    web_row->addWidget(web_tag, 1);
     web_row->addWidget(web_open_btn);
+    web_row->addWidget(web_copy_btn);
     web_row->addWidget(web_qr_btn);
-    cam_sec_layout->addLayout(web_row);
+    web_col->addWidget(browser_url_lbl_);
+    web_col->addLayout(web_row);
+    cam_sec_layout->addWidget(web_box);
+
+    auto* ctrl_box = new QFrame(cam_sec);
+    ctrl_box->setObjectName("CtrlLinkBox");
+    ctrl_box->setStyleSheet("#CtrlLinkBox { background: #0B101A; border: 1px solid #1E293B; border-radius: 6px; }");
+    auto* ctrl_col = new QVBoxLayout(ctrl_box);
+    ctrl_col->setContentsMargins(8, 6, 8, 6);
+    ctrl_col->setSpacing(4);
+
+    auto* ctrl_lbl = new QLabel(QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()), ctrl_box);
+    ctrl_lbl->setWordWrap(true);
+    ctrl_lbl->setStyleSheet("color: #A7F3D0; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
+    ctrl_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     auto* ctrl_row = new QHBoxLayout();
     ctrl_row->setSpacing(5);
-    auto* ctrl_lbl = new QLabel(QString("Ctrl: http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()), cam_sec);
-    ctrl_lbl->setStyleSheet("color: #A7F3D0; font-size: 10px; font-family: monospace; font-weight: 700; background: transparent;");
-    ctrl_lbl->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    auto* ctrl_copy_btn = new QPushButton("Copy", cam_sec);
-    ctrl_copy_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    auto* ctrl_tag = new QLabel("Controller URL", ctrl_box);
+    ctrl_tag->setStyleSheet("color: #94A3B8; font-size: 10px; font-weight: 700; background: transparent;");
+    auto* ctrl_copy_btn = new QPushButton("Copy", ctrl_box);
+    ctrl_copy_btn->setStyleSheet("padding: 3px 9px; font-size: 10px;");
     connect(ctrl_copy_btn, &QPushButton::clicked, this, [this]() {
         const QString u = BrowserCamServer::instance().lan_url("/controller");
         if (QClipboard* cb = QGuiApplication::clipboard()) cb->setText(u + pin_fragment());
         showAlert(AlertSeverity::Info, QString("Copied Browser Controller URL: %1").arg(u));
     });
-    auto* ctrl_open_btn = new QPushButton("Open", cam_sec);
-    ctrl_open_btn->setStyleSheet("padding: 4px 8px; font-size: 10px; background: #065F46; border-color: #10B981;");
+    auto* ctrl_open_btn = new QPushButton("Open", ctrl_box);
+    ctrl_open_btn->setStyleSheet("padding: 3px 9px; font-size: 10px; background: #065F46; border-color: #10B981;");
     ctrl_open_btn->setToolTip("Open Browser Controller locally");
     connect(ctrl_open_btn, &QPushButton::clicked, this, []() {
         QDesktopServices::openUrl(QUrl(QString("http://localhost:%1/controller").arg(BrowserCamServer::instance().http_port()) + pin_fragment()));
     });
-    auto* ctrl_qr_btn = new QPushButton("QR", cam_sec);
-    ctrl_qr_btn->setStyleSheet("padding: 4px 8px; font-size: 10px;");
+    auto* ctrl_qr_btn = new QPushButton("QR", ctrl_box);
+    ctrl_qr_btn->setStyleSheet("padding: 3px 9px; font-size: 10px;");
     connect(ctrl_qr_btn, &QPushButton::clicked, this, [showQrPopup]() {
         showQrPopup("Scan to Open Browser Controller", "/controller");
     });
-    ctrl_row->addWidget(ctrl_lbl, 1);
-    ctrl_row->addWidget(ctrl_copy_btn);
+    ctrl_row->addWidget(ctrl_tag, 1);
     ctrl_row->addWidget(ctrl_open_btn);
+    ctrl_row->addWidget(ctrl_copy_btn);
     ctrl_row->addWidget(ctrl_qr_btn);
-    cam_sec_layout->addLayout(ctrl_row);
+    ctrl_col->addWidget(ctrl_lbl);
+    ctrl_col->addLayout(ctrl_row);
+    cam_sec_layout->addWidget(ctrl_box);
 
     cards_layout_ = new QVBoxLayout();
     cards_layout_->setSpacing(6);
@@ -584,7 +626,8 @@ StudioCamDock::StudioCamDock(QWidget* parent) : QWidget(parent) {
     custom_chips_layout_->setSpacing(4);
     custom_layout->addLayout(custom_chips_layout_);
 
-    allow_mobile_switch_cb_ = new QCheckBox("Allow Cameramen to Switch Scenes from Phones (Off by Default)", custom_card);
+    allow_mobile_switch_cb_ = new QCheckBox("Allow mobile scene switching (off by default)", custom_card);
+    allow_mobile_switch_cb_->setToolTip("Allow connected phones and browser views to switch OBS scenes");
     allow_mobile_switch_cb_->setChecked(CameraHub::instance().allow_mobile_scene_switch());
     connect(allow_mobile_switch_cb_, &QCheckBox::toggled, this, [](bool checked) {
         CameraHub::instance().set_allow_mobile_scene_switch(checked);
@@ -778,11 +821,14 @@ void StudioCamDock::rebuildCameraCards() {
         cv->setSpacing(4);
 
         auto* row1 = new QHBoxLayout();
+        row1->setSpacing(6);
         auto* name_btn = new QPushButton(QString("#%1 %2 (%3)")
             .arg(c.cam_id)
             .arg(QString::fromStdString(c.name))
             .arg(QString::fromStdString(c.os).toUpper()), card);
-        name_btn->setStyleSheet("background: transparent; border: none; text-align: left; padding: 0; font-weight: 800; font-size: 13px;");
+        name_btn->setMinimumWidth(0);
+        name_btn->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        name_btn->setStyleSheet("background: transparent; border: none; text-align: left; padding: 0; font-weight: 800; font-size: 12px;");
         const std::string dev_id = c.device_id;
         connect(name_btn, &QPushButton::clicked, this, [this, dev_id]() { selectCamera(dev_id); });
 
@@ -868,8 +914,6 @@ void StudioCamDock::rebuildCameraCards() {
             .arg(c.video_paused ? "#F59E0B" : tally_color, c.video_paused ? "#000000" : tally_fg));
 
         row1->addWidget(name_btn, 1);
-        row1->addWidget(add_btn);
-        row1->addWidget(talk_pick_btn);
         row1->addWidget(tally_badge);
         cv->addLayout(row1);
 
@@ -883,15 +927,22 @@ void StudioCamDock::rebuildCameraCards() {
             .arg(c.battery_pct)
             .arg(QString::fromStdString(c.thermal))
             .arg(QString::fromStdString(c.peer_ip.empty() ? "USB" : c.peer_ip)), card);
+        meta->setWordWrap(true);
         meta->setStyleSheet("font-size: 10px; border: none; background: transparent;");
         row2->addWidget(meta, 1);
+        cv->addLayout(row2);
 
+        auto* row3 = new QHBoxLayout();
+        row3->setSpacing(5);
+        row3->addWidget(add_btn);
+        row3->addWidget(talk_pick_btn);
+        row3->addStretch();
         if (!c.last_ack.empty()) {
             auto* ack_lbl = new QLabel(QString::fromStdString(c.last_ack), card);
             ack_lbl->setStyleSheet("background: #064E3B; color: #34D399; padding: 1px 6px; border-radius: 6px; font-size: 10px; font-weight: 700; border: none;");
-            row2->addWidget(ack_lbl);
+            row3->addWidget(ack_lbl);
         }
-        cv->addLayout(row2);
+        cv->addLayout(row3);
         cards_layout_->addWidget(card);
     }
 }
@@ -901,7 +952,7 @@ void StudioCamDock::refreshRoster() {
     host_badge_->setText(QString("LAN %1:47471").arg(lan));
     if (browser_url_lbl_) {
         const QString web_url = BrowserCamServer::instance().lan_url("");
-        browser_url_lbl_->setText(QString("Cam: %1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
+        browser_url_lbl_->setText(QString("%1  |  localhost:%2").arg(web_url).arg(BrowserCamServer::instance().http_port()));
     }
     const auto cams = CameraHub::instance().cameras();
     const auto snap = TallyEngine::instance().snapshot();
@@ -1097,8 +1148,14 @@ void StudioCamDock::rebuildCustomSceneChips() {
             }
         });
 
+        auto* sc_lbl = new QLabel(sc, row);
+        sc_lbl->setMinimumWidth(0);
+        sc_lbl->setMaximumWidth(110);
+        sc_lbl->setToolTip(sc);
+        sc_lbl->setStyleSheet("background: transparent; color: #CBD5E1; font-size: 11px;");
+
         h->addWidget(cb);
-        h->addWidget(new QLabel(sc, row));
+        h->addWidget(sc_lbl);
         h->addWidget(label_edit, 1);
         h->addWidget(go_btn);
         custom_chips_layout_->addWidget(row);
