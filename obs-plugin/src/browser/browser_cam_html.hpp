@@ -376,7 +376,8 @@ inline const char* studiocam_browser_html() {
   const dedupOrder = [];
 
   // VideoEncoder hardware H.264 state (zero-copy high-FPS)
-  let preferWebCodecs = true;
+  const hasWebCodecs = typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined';
+  let preferWebCodecs = hasWebCodecs;
   let hwEncoder = null;
   let activeEncoderCfg = '';
   let hwFrameCount = 0;
@@ -395,13 +396,15 @@ inline const char* studiocam_browser_html() {
   let ackedSteps = [];     // bytes confirmed in each of the last 4 pacing steps
   let linkBusy = false;    // the link was behind at some point since the last pacing step
   let minRtt = 0;
-  let calmSteps = 0;
+  let busySteps = [];      // was the link behind in each of the last 4 pacing steps
+  let pacingStep = 0;
   let holdSteps = 0;
   let lastKeyMs = 0;
+  let halfRate = false;    // send every 2nd frame
   let halfRateSkip = false;
 
   function resetPacing() {
-    inFlight = []; ackedBytes = 0; ackedSteps = []; linkBusy = false; minRtt = 0; calmSteps = 0; holdSteps = 0;
+    inFlight = []; ackedBytes = 0; ackedSteps = []; linkBusy = false; minRtt = 0; busySteps = []; holdSteps = 0;
   }
   function onFrameAck(ts, needKey) {
     const now = performance.now();
@@ -418,7 +421,9 @@ inline const char* studiocam_browser_html() {
   function afterKeyframe() { return performance.now() - lastKeyMs < 350; }
   function linkBehind() {
     if (!inFlight.length) return false;
-    const behind = performance.now() - inFlight[0].at > minRtt + 90;
+    const waited = performance.now() - inFlight[0].at;
+    if (waited > 2000) inFlight = []; // never wait forever for a confirmation, try a frame again
+    const behind = waited > minRtt + 90;
     if (behind && !afterKeyframe()) linkBusy = true;
     return behind;
   }
@@ -436,14 +441,18 @@ inline const char* studiocam_browser_html() {
     ackedBytes = 0;
     const measured = ackedSteps.reduce((a, b) => a + b, 0) * 8 * 4 / ackedSteps.length;
     if (holdSteps > 0) holdSteps--;
-    if (linkBusy) {
-      calmSteps = 0;
+    busySteps.push(linkBusy);
+    if (busySteps.length > 4) busySteps.shift();
+    const busy = busySteps.filter(Boolean).length;
+    pacingStep++;
+    // One short hiccup (OBS opening a window, a Wi-Fi scan) is no reason to lose quality
+    if (busy >= 3) {
       if (holdSteps === 0) {
         targetBps = Math.max(MIN_BPS, Math.min(targetBps * 0.85, Math.max(measured * 0.9, targetBps * 0.6)));
         holdSteps = 3;
       }
-    } else if (inFlight.length || measured > 0) {
-      if (++calmSteps >= 4 && calmSteps % 2 === 0) targetBps = Math.min(top, targetBps * 1.1);
+    } else if (busy <= 1 && !linkBusy && busySteps.length === 4 && measured > 0 && pacingStep % 2 === 0) {
+      targetBps = Math.min(top, targetBps * 1.1);
     }
     linkBusy = false;
     if (!preferWebCodecs) window.jpegQuality = Math.max(0.35, Math.min(0.74, 0.35 + 0.39 * targetBps / 25000000));
@@ -905,7 +914,9 @@ inline const char* studiocam_browser_html() {
     const cur = encoderCfg.bitrate;
     // Small steps are not worth restarting the encoder's rate control for
     if (targetBps > cur * 0.85 && targetBps < cur * 1.25 && !(targetBps === maxBps && cur < maxBps)) return;
-    encoderCfg = { ...encoderCfg, bitrate: Math.round(targetBps) };
+    // On a weak link 30 clean frames look better than 60 smeared ones
+    halfRate = targetFps >= 50 && targetBps < maxBps * 0.4;
+    encoderCfg = { ...encoderCfg, bitrate: Math.round(targetBps), framerate: halfRate ? targetFps / 2 : targetFps };
     try { hwEncoder.configure(encoderCfg); } catch (_) { closeHwEncoder(); }
   }
 
@@ -960,6 +971,7 @@ inline const char* studiocam_browser_html() {
       });
       enc.configure(chosen);
       encoderCfg = chosen;
+      halfRate = false;
       hwEncoder = enc;
       activeEncoderCfg = key;
       activeCodecName = 'H264';
@@ -993,8 +1005,7 @@ inline const char* studiocam_browser_html() {
     }
 
     if (linkBehind()) return;
-    // On a weak link 30 clean frames look better than 60 smeared ones
-    if (preferWebCodecs && targetFps >= 50 && targetBps && targetBps < maxBps * 0.4) {
+    if (preferWebCodecs && halfRate) {
       halfRateSkip = !halfRateSkip;
       if (halfRateSkip) return;
     }
@@ -1433,7 +1444,8 @@ inline const char* studiocam_browser_html() {
     document.getElementById('btnFit').classList.toggle('on', fit);
   };
   window.toggleEncoderMode = () => {
-    preferWebCodecs = !preferWebCodecs;
+    preferWebCodecs = hasWebCodecs && !preferWebCodecs;
+    targetBps = 0;
     closeHwEncoder();
     document.getElementById('btnCodecAuto').textContent = preferWebCodecs ? 'H.264 / AUTO' : 'MJPEG ONLY';
     document.getElementById('btnCodecAuto').classList.toggle('on', preferWebCodecs);
